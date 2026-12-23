@@ -254,9 +254,8 @@ static gboolean gst_projectm_setup(GstGLBaseAudioVisualizer *glav) {
   gint depth = bscope->vinfo.finfo->pixel_stride[0] *
                ((bscope->vinfo.finfo->bits >= 8) ? 8 : 1);
 
-  // Calculate required samples per frame
-  bscope->req_spf =
-      (bscope->ainfo.channels * bscope->ainfo.rate * 2) / bscope->vinfo.fps_n;
+  // GstAudioVisualizer already set req_spf to the samples covered by one frame.
+  // Asking for a different amount makes it output frames at the wrong rate.
 
   // get GStreamer video format and map it to the corresponding OpenGL pixel
   // format
