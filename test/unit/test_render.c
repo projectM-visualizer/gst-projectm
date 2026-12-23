@@ -1,6 +1,6 @@
 /* Tests that run the element in a pipeline and look at the frames it renders.
  *
- * fixtures/solid-red.milk covers 75% of the frame in red, which projectM's
+ * The fixtures cover at least 75% of the frame in red, which projectM's
  * built-in idle preset never comes close to. */
 
 #include <gst/audio/audio.h>
@@ -29,7 +29,7 @@ static void on_frame(GstElement *sink, GstBuffer *buffer, GstPad *pad,
   GstVideoInfo info;
   GstVideoFrame frame;
   GstCaps *caps = gst_pad_get_current_caps(pad);
-  guint red = 0;
+  guint red = 0, transparent = 0;
 
   fail_unless(gst_video_info_from_caps(&info, caps));
   gst_caps_unref(caps);
@@ -46,10 +46,13 @@ static void on_frame(GstElement *sink, GstBuffer *buffer, GstPad *pad,
   for (gint y = 0; y < HEIGHT; y++) {
     const guint8 *p = (const guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&frame, 0) +
                       y * GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
-    for (gint x = 0; x < WIDTH; x++, p += 4)
+    for (gint x = 0; x < WIDTH; x++, p += 4) {
       red += p[3] > 200 && p[2] < 50 && p[1] < 50;
+      transparent += p[0] < 255;
+    }
   }
   gst_video_frame_unmap(&frame);
+  fail_unless_equals_int(transparent, 0);
 
   out->red = (gdouble)red / (WIDTH * HEIGHT);
   out->frames++;
@@ -126,6 +129,13 @@ GST_START_TEST(test_preset_is_loaded) {
     fail_unless(red > 0.5, "%s: only %.0f%% red", red_properties[__i__],
                 red * 100);
   }
+}
+GST_END_TEST;
+
+/* The output has to be the finished image, not an intermediate one */
+GST_START_TEST(test_composite_shader) {
+  gdouble red = render("preset=" FIXTURES_DIR "/shader/composite-red.milk").red;
+  fail_unless(red > 0.99, "only %.0f%% red", red * 100);
 }
 GST_END_TEST;
 
@@ -329,6 +339,7 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_idle_preset);
   tcase_add_loop_test(tc, test_preset_is_loaded, 0,
                       G_N_ELEMENTS(red_properties));
+  tcase_add_test(tc, test_composite_shader);
   tcase_add_test(tc, test_directory_without_playlist);
   tcase_add_test(tc, test_missing_preset);
   tcase_add_test(tc, test_two_elements);

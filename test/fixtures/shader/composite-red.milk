@@ -1,0 +1,14 @@
+MILKDROP_PRESET_VERSION=201
+PSVERSION=2
+PSVERSION_WARP=0
+PSVERSION_COMP=2
+[preset00]
+// Draws nothing itself; the composite shader, projectM's last step, fills the
+// frame with red. Used by test/unit/test_render.c.
+fDecay=0
+warp=0
+fWaveAlpha=0
+comp_1=`shader_body
+comp_2=`{
+comp_3=`ret = float3(1, 0, 0);
+comp_4=`}

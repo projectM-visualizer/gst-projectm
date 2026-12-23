@@ -29,6 +29,13 @@ struct _GstProjectMPrivate {
 
   GstClockTime first_frame_time;
   gboolean first_frame_received;
+
+  // Offscreen render target. Headless GL contexts (EGL surfaceless) have no
+  // default framebuffer to draw to.
+  GLuint fbo;
+  GLuint fbo_texture;
+  size_t fbo_width;
+  size_t fbo_height;
 };
 
 G_DEFINE_TYPE_WITH_CODE(GstProjectM, gst_projectm,
@@ -211,8 +218,47 @@ static void gst_projectm_finalize(GObject *object) {
   G_OBJECT_CLASS(gst_projectm_parent_class)->finalize(object);
 }
 
+static void delete_fbo(GstProjectM *plugin, const GstGLFuncs *gl) {
+  if (plugin->priv->fbo) {
+    gl->DeleteFramebuffers(1, &plugin->priv->fbo);
+    gl->DeleteTextures(1, &plugin->priv->fbo_texture);
+    plugin->priv->fbo = 0;
+    plugin->priv->fbo_texture = 0;
+  }
+}
+
+static gboolean ensure_fbo(GstProjectM *plugin, const GstGLFuncs *gl,
+                           size_t width, size_t height) {
+  if (plugin->priv->fbo && plugin->priv->fbo_width == width &&
+      plugin->priv->fbo_height == height) {
+    return TRUE;
+  }
+  delete_fbo(plugin, gl);
+
+  gl->GenTextures(1, &plugin->priv->fbo_texture);
+  gl->BindTexture(GL_TEXTURE_2D, plugin->priv->fbo_texture);
+  // No alpha channel, projectM leaves random values in it
+  gl->TexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB,
+                 GL_UNSIGNED_BYTE, NULL);
+  gl->BindTexture(GL_TEXTURE_2D, 0);
+
+  gl->GenFramebuffers(1, &plugin->priv->fbo);
+  gl->BindFramebuffer(GL_FRAMEBUFFER, plugin->priv->fbo);
+  gl->FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           plugin->priv->fbo_texture, 0);
+  if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    GST_ERROR_OBJECT(plugin, "Offscreen framebuffer is incomplete");
+    delete_fbo(plugin, gl);
+    return FALSE;
+  }
+  plugin->priv->fbo_width = width;
+  plugin->priv->fbo_height = height;
+  return TRUE;
+}
+
 static void gst_projectm_gl_stop(GstGLBaseAudioVisualizer *src) {
   GstProjectM *plugin = GST_PROJECTM(src);
+  delete_fbo(plugin, src->context->gl_vtable);
   if (plugin->priv->handle) {
     GST_DEBUG_OBJECT(plugin, "Destroying ProjectM instance");
     // The playlist has callbacks registered with the instance
@@ -371,9 +417,15 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
     projectm_set_window_size(plugin->priv->handle, width, height);
   }
 
-  projectm_opengl_render_frame(plugin->priv->handle);
+  if (!ensure_fbo(plugin, glFunctions, width, height)) {
+    gst_buffer_unmap(audio, &audioMap);
+    return FALSE;
+  }
+  projectm_opengl_render_frame_fbo(plugin->priv->handle, plugin->priv->fbo);
   gl_error_handler(glav->context, plugin);
 
+  // projectM leaves one of its own framebuffers bound for reading
+  glFunctions->BindFramebuffer(GL_FRAMEBUFFER, plugin->priv->fbo);
   glFunctions->ReadPixels(0, 0, width, height, plugin->priv->gl_format,
                           GL_UNSIGNED_INT_8_8_8_8,
                           (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(video, 0));
