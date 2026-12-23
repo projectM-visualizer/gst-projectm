@@ -3,12 +3,14 @@
  * fixtures/solid-red.milk covers 75% of the frame in red, which projectM's
  * built-in idle preset never comes close to. */
 
+#include <gst/audio/audio.h>
 #include <gst/check/gstcheck.h>
 #include <gst/video/video.h>
 
 #define WIDTH 64
 #define HEIGHT 48
 #define RED_PRESET FIXTURES_DIR "/solid-red.milk"
+#define WAVE_PRESET FIXTURES_DIR "/../presets/200-wave.milk"
 
 #define SOURCE "audiotestsrc wave=silence num-buffers=30 ! audioconvert ! "
 #define SINK                                                                   \
@@ -171,6 +173,55 @@ GST_START_TEST(test_restart) {
 }
 GST_END_TEST;
 
+static void grab_frame(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                       gpointer data) {
+  GstBuffer **last = data;
+  gst_buffer_replace(last, buffer);
+}
+
+static GstBuffer *last_frame(const gchar *wave, const gchar *format) {
+  gchar *description = g_strdup_printf(
+      "audiotestsrc wave=%s num-buffers=30 ! audioconvert ! "
+      "audio/x-raw,format=%s ! projectm preset=" WAVE_PRESET SINK "out",
+      wave, format);
+  GstElement *pipeline = create_pipeline(description);
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstBuffer *last = NULL;
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(grab_frame), &last);
+  play_until_eos(pipeline);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+  g_free(description);
+
+  fail_unless(last != NULL, "no frames rendered");
+  return last;
+}
+
+static const gchar *audio_formats[] = {GST_AUDIO_NE(F32), GST_AUDIO_NE(S16)};
+
+/* The preset draws the waveform, a flat line for silence */
+GST_START_TEST(test_audio_reaches_preset) {
+  GstBuffer *silent = last_frame("silence", audio_formats[__i__]);
+  GstBuffer *loud = last_frame("sine", audio_formats[__i__]);
+  GstMapInfo a, b;
+  guint different = 0;
+
+  gst_buffer_map(silent, &a, GST_MAP_READ);
+  gst_buffer_map(loud, &b, GST_MAP_READ);
+  fail_unless_equals_int(a.size, b.size);
+  for (gsize i = 0; i < a.size; i += 4)
+    different += ABS(a.data[i + 3] - b.data[i + 3]) > 50;
+  gst_buffer_unmap(silent, &a);
+  gst_buffer_unmap(loud, &b);
+  gst_buffer_unref(silent);
+  gst_buffer_unref(loud);
+
+  fail_unless(different > 100, "only %u pixels react to %s audio", different,
+              audio_formats[__i__]);
+}
+GST_END_TEST;
+
 static void change_size(GstElement *sink, GstBuffer *buffer, GstPad *pad,
                         gpointer data) {
   GstElement *filter = data;
@@ -283,6 +334,8 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_two_elements);
   tcase_add_test(tc, test_restart);
   tcase_add_test(tc, test_resize);
+  tcase_add_loop_test(tc, test_audio_reaches_preset, 0,
+                      G_N_ELEMENTS(audio_formats));
   tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
   return s;
 }

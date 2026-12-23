@@ -338,8 +338,16 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
   //                  audioMap.size / 8, audio->offset, audio->offset_end,
   //                  bscope->ainfo.rate, bscope->vinfo.fps_n, bscope->req_spf);
 
-  projectm_pcm_add_int16(plugin->priv->handle, (gint16 *)audioMap.data,
-                         audioMap.size / 4, PROJECTM_STEREO);
+  const GstAudioInfo *ainfo = &GST_AUDIO_VISUALIZER(glav)->ainfo;
+  const guint samples = audioMap.size / GST_AUDIO_INFO_BPF(ainfo);
+
+  if (GST_AUDIO_INFO_FORMAT(ainfo) == GST_AUDIO_FORMAT_F32) {
+    projectm_pcm_add_float(plugin->priv->handle, (const float *)audioMap.data,
+                           samples, PROJECTM_STEREO);
+  } else {
+    projectm_pcm_add_int16(plugin->priv->handle, (const gint16 *)audioMap.data,
+                           samples, PROJECTM_STEREO);
+  }
 
   // GST_DEBUG_OBJECT(plugin, "Audio Data: %d %d %d %d", ((gint16
   // *)audioMap.data)[100], ((gint16 *)audioMap.data)[101], ((gint16
