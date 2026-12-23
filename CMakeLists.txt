@@ -39,6 +39,12 @@ target_include_directories(gstprojectm
         ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
+# The GStreamer GL headers include GL/glext.h, which the Windows SDK lacks.
+if(WIN32)
+    find_path(GLEXT_INCLUDE_DIR GL/glext.h REQUIRED)
+    target_include_directories(gstprojectm PRIVATE ${GLEXT_INCLUDE_DIR})
+endif()
+
 message(STATUS "GSTREAMER_INCLUDE_DIRS: ${GSTREAMER_INCLUDE_DIRS}")
 message(STATUS "GSTREAMER_LIBRARIES: ${GSTREAMER_LIBRARIES}")
 message(STATUS "GSTREAMER_BASE_INCLUDE_DIRS: ${GSTREAMER_BASE_INCLUDE_DIRS}")
