@@ -2,14 +2,12 @@ name: Ubuntu Linux (x86_64)
 
 on:
   push:
-      branches: 
-        - "*"
-      tags:
-        - "*"
-    
+    branches:
+      - master
+    tags:
+      - "*"
+
   pull_request:
-      branches: 
-        - "*"
 
 jobs:
   build-projectm:
