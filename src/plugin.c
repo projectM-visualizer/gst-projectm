@@ -47,9 +47,11 @@ void gst_projectm_set_property(GObject *object, guint property_id,
 
   switch (property_id) {
   case PROP_PRESET_PATH:
+    g_free(plugin->preset_path);
     plugin->preset_path = g_strdup(g_value_get_string(value));
     break;
   case PROP_TEXTURE_DIR_PATH:
+    g_free(plugin->texture_dir_path);
     plugin->texture_dir_path = g_strdup(g_value_get_string(value));
     break;
   case PROP_BEAT_SENSITIVITY:
@@ -82,9 +84,8 @@ void gst_projectm_set_property(GObject *object, guint property_id,
 
       plugin->mesh_width = width;
       plugin->mesh_height = height;
-
-      g_strfreev(parts);
     }
+    g_strfreev(parts);
   } break;
   case PROP_ASPECT_CORRECTION:
     plugin->aspect_correction = g_value_get_boolean(value);
@@ -214,6 +215,8 @@ static void gst_projectm_gl_stop(GstGLBaseAudioVisualizer *src) {
   GstProjectM *plugin = GST_PROJECTM(src);
   if (plugin->priv->handle) {
     GST_DEBUG_OBJECT(plugin, "Destroying ProjectM instance");
+    // The playlist has callbacks registered with the instance
+    g_clear_pointer(&plugin->playlist, projectm_playlist_destroy);
     projectm_destroy(plugin->priv->handle);
     plugin->priv->handle = NULL;
   }
