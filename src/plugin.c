@@ -401,8 +401,9 @@ static void gst_projectm_class_init(GstProjectMClass *klass) {
       gobject_class, PROP_PRESET_PATH,
       g_param_spec_string(
           "preset", "Preset",
-          "Specifies the path to the preset file. The preset file determines "
-          "the visual style and behavior of the audio visualizer.",
+          "Path to a preset file or a directory of presets. Directories are "
+          "searched recursively and need enable-playlist=true. Without "
+          "preset-duration the first preset is kept for good.",
           DEFAULT_PRESET_PATH, G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 
   g_object_class_install_property(
