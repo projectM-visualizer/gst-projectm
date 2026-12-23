@@ -100,7 +100,7 @@ jobs:
 
       - name: Test Preset Loading
         run: |
-          sudo apt-get install -y xvfb libgl1-mesa-dri
+          sudo apt-get install -y xvfb libgl1-mesa-dri gstreamer1.0-plugins-good
           xvfb-run -a test/check-preset-load.sh "${{ github.workspace }}/cmake-build"
 
       - name: Upload Artifact
