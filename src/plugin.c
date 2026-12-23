@@ -345,15 +345,26 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
   // VIDEO
   const GstGLFuncs *glFunctions = glav->context->gl_vtable;
 
-  size_t windowWidth, windowHeight;
+  const size_t width = GST_VIDEO_FRAME_WIDTH(video);
+  const size_t height = GST_VIDEO_FRAME_HEIGHT(video);
+  size_t window_width, window_height;
 
-  projectm_get_window_size(plugin->priv->handle, &windowWidth, &windowHeight);
+  projectm_set_fps(
+      plugin->priv->handle,
+      gst_util_uint64_scale_round(1, video->info.fps_n, video->info.fps_d));
+
+  // The caps can change while playing. The size has to match the frame, or
+  // ReadPixels writes past the end of it.
+  projectm_get_window_size(plugin->priv->handle, &window_width, &window_height);
+  if (window_width != width || window_height != height) {
+    projectm_set_window_size(plugin->priv->handle, width, height);
+  }
 
   projectm_opengl_render_frame(plugin->priv->handle);
   gl_error_handler(glav->context, plugin);
 
-  glFunctions->ReadPixels(0, 0, windowWidth, windowHeight,
-                          plugin->priv->gl_format, GL_UNSIGNED_INT_8_8_8_8,
+  glFunctions->ReadPixels(0, 0, width, height, plugin->priv->gl_format,
+                          GL_UNSIGNED_INT_8_8_8_8,
                           (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(video, 0));
 
   gst_buffer_unmap(audio, &audioMap);
