@@ -3,6 +3,7 @@
  * The fixtures cover at least 75% of the frame in red, which projectM's
  * built-in idle preset never comes close to. */
 
+#include <glib/gstdio.h>
 #include <gst/audio/audio.h>
 #include <gst/check/gstcheck.h>
 #include <gst/video/video.h>
@@ -136,6 +137,37 @@ GST_END_TEST;
 GST_START_TEST(test_composite_shader) {
   gdouble red = render("preset=" FIXTURES_DIR "/shader/composite-red.milk").red;
   fail_unless(red > 0.99, "only %.0f%% red", red * 100);
+}
+GST_END_TEST;
+
+/* Without shuffling, directories play in alphabetical order */
+GST_START_TEST(test_directory_order) {
+  gchar *dir = g_dir_make_tmp("projectm-XXXXXX", NULL);
+  gchar *preset, *properties;
+
+  g_file_get_contents(RED_PRESET, &preset, NULL, NULL);
+  /* Create the first one last, in case the filesystem keeps the order */
+  for (gint i = 20; i >= 0; i--) {
+    gchar *path = g_strdup_printf("%s/%02d.milk", dir, i);
+    fail_unless(
+        g_file_set_contents(path, i == 0 ? preset : "[preset00]\n", -1, NULL));
+    g_free(path);
+  }
+
+  properties = g_strdup_printf("preset=%s shuffle-presets=false", dir);
+  gdouble red = render(properties).red;
+
+  for (gint i = 0; i <= 20; i++) {
+    gchar *path = g_strdup_printf("%s/%02d.milk", dir, i);
+    g_remove(path);
+    g_free(path);
+  }
+  g_rmdir(dir);
+  g_free(properties);
+  g_free(preset);
+  g_free(dir);
+
+  fail_unless(red > 0.5, "the first preset was not played first");
 }
 GST_END_TEST;
 
@@ -340,6 +372,7 @@ static Suite *render_suite(void) {
   tcase_add_loop_test(tc, test_preset_is_loaded, 0,
                       G_N_ELEMENTS(red_properties));
   tcase_add_test(tc, test_composite_shader);
+  tcase_add_test(tc, test_directory_order);
   tcase_add_test(tc, test_directory_without_playlist);
   tcase_add_test(tc, test_missing_preset);
   tcase_add_test(tc, test_two_elements);

@@ -83,6 +83,9 @@ projectm_handle projectm_init(GstProjectM *plugin) {
                                   playlist, plugin->preset_path, false)
                             : projectm_playlist_add_path(
                                   playlist, plugin->preset_path, true, false);
+      // Directories are read in whatever order the filesystem returns them
+      projectm_playlist_sort(playlist, 0, projectm_playlist_size(playlist),
+                             SORT_PREDICATE_FULL_PATH, SORT_ORDER_ASCENDING);
       GST_INFO("Loaded preset path: %s, presets found: %d", plugin->preset_path,
                added_count);
     } else if (g_file_test(plugin->preset_path, G_FILE_TEST_IS_REGULAR)) {
@@ -109,6 +112,10 @@ projectm_handle projectm_init(GstProjectM *plugin) {
   projectm_set_hard_cut_sensitivity(handle, plugin->hard_cut_sensitivity);
   projectm_set_soft_cut_duration(handle, plugin->soft_cut_duration);
 
+  // projectM randomizes preset durations by this much, 1 second by default. It
+  // has to be set before the first preset is loaded.
+  projectm_set_easter_egg(handle, plugin->easter_egg);
+
   // Set preset duration, or set to in infinite duration if zero
   if (plugin->preset_duration > 0.0) {
     projectm_set_preset_duration(handle, plugin->preset_duration);
@@ -133,7 +140,6 @@ projectm_handle projectm_init(GstProjectM *plugin) {
 
   projectm_set_mesh_size(handle, plugin->mesh_width, plugin->mesh_height);
   projectm_set_aspect_correction(handle, plugin->aspect_correction);
-  projectm_set_easter_egg(handle, plugin->easter_egg);
   projectm_set_preset_locked(handle, plugin->preset_locked);
 
   projectm_set_window_size(handle, GST_VIDEO_INFO_WIDTH(&bscope->vinfo),
