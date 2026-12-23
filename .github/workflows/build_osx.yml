@@ -86,7 +86,7 @@ jobs:
           ./setup.sh --auto
         
       - name: Configure Build
-        run: cmake -G "Ninja" -S "${{ github.workspace }}" -B "${{ github.workspace }}/cmake-build" -DCMAKE_VERBOSE_MAKEFILE=YES -DprojectM4_DIR="artifacts/lib/cmake/projectM4"
+        run: cmake -G "Ninja" -S "${{ github.workspace }}" -B "${{ github.workspace }}/cmake-build" -DCMAKE_VERBOSE_MAKEFILE=YES -DprojectM4_DIR="artifacts/lib/cmake/projectM4" -DBUILD_TESTING=ON -DTEST_RENDERING=OFF
         env:
           projectM4Playlist_DIR: "${{ github.workspace }}/artifacts/lib/cmake/projectM4Playlist"
 
@@ -98,6 +98,9 @@ jobs:
         run: |
           GST_PLUGIN_PATH="${{ github.workspace }}/cmake-build" gst-inspect-1.0 projectm
         if: steps.build.outputs.return-code == 0
+
+      - name: Run Tests
+        run: ctest --test-dir "${{ github.workspace }}/cmake-build" --output-on-failure
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4

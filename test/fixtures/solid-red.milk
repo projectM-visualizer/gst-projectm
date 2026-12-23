@@ -1,6 +1,6 @@
 [preset00]
 // Clears every frame and draws a thick red inner border with no waveform.
-// Used by test/check-preset-load.sh to tell this preset apart from projectM's
+// Used by test/unit/test_render.c to tell this preset apart from projectM's
 // built-in idle preset.
 fDecay=0
 zoom=1
