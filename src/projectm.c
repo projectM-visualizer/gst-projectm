@@ -39,6 +39,7 @@ projectm_handle projectm_init(GstProjectM *plugin) {
 
     // initialize preset playlist
     playlist = projectm_playlist_create(handle);
+    plugin->playlist = playlist;
     projectm_playlist_set_shuffle(playlist, plugin->shuffle_presets);
     // projectm_playlist_set_preset_switched_event_callback(_playlist,
     // &ProjectMWrapper::PresetSwitchedEvent, static_cast<void*>(this));

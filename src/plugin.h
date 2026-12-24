@@ -3,6 +3,7 @@
 
 #include "gstglbaseaudiovisualizer.h"
 #include <gst/gst.h>
+#include <projectM-4/playlist.h>
 
 typedef struct _GstProjectMPrivate GstProjectMPrivate;
 
@@ -31,6 +32,8 @@ struct _GstProjectM {
   gboolean preset_locked;
   gboolean enable_playlist;
   gboolean shuffle_presets;
+
+  projectm_playlist_handle playlist; /* NULL if disabled */
 
   GstProjectMPrivate *priv;
 };
