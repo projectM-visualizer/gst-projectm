@@ -225,6 +225,30 @@ GST_START_TEST(test_frame_rate) {
 }
 GST_END_TEST;
 
+static void expect_error(const gchar *description) {
+  GstElement *pipeline = create_pipeline(description);
+  GstBus *bus = gst_element_get_bus(pipeline);
+  GstMessage *msg;
+
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  msg = gst_bus_timed_pop_filtered(bus, 30 * GST_SECOND,
+                                   GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+  fail_unless(msg != NULL, "pipeline did not finish");
+  fail_unless_equals_int(GST_MESSAGE_TYPE(msg), GST_MESSAGE_ERROR);
+  gst_message_unref(msg);
+  gst_object_unref(bus);
+  /* Must not hang */
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(pipeline);
+}
+
+/* There would be frames without any audio */
+GST_START_TEST(test_frame_rate_above_sample_rate) {
+  expect_error(SOURCE "projectm ! video/x-raw,width=64,height=48,"
+                      "framerate=50000/1 ! fakesink");
+}
+GST_END_TEST;
+
 static Suite *render_suite(void) {
   Suite *s = suite_create("render");
   TCase *tc = tcase_create("general");
@@ -238,6 +262,7 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_two_elements);
   tcase_add_test(tc, test_restart);
   tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
+  tcase_add_test(tc, test_frame_rate_above_sample_rate);
   return s;
 }
 
