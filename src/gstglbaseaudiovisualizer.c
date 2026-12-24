@@ -733,6 +733,8 @@ gst_gl_base_audio_visualizer_change_state(GstElement *element,
   switch (transition) {
   case GST_STATE_CHANGE_PAUSED_TO_READY:
     gst_gl_base_audio_visualizer_clear_audio(glav);
+    /* The next run starts over with the current properties */
+    gst_gl_base_audio_visualizer_stop(glav);
     break;
   case GST_STATE_CHANGE_READY_TO_NULL:
     g_rec_mutex_lock(&glav->priv->context_lock);

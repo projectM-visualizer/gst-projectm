@@ -30,8 +30,8 @@ struct _GstProjectMPrivate {
   GLenum gl_format;
   projectm_handle handle;
 
-  GstClockTime first_frame_time;
-  gboolean first_frame_received;
+  GstClockTime last_pts;
+  double time; // in seconds, never goes backwards
 
   // Offscreen render target. Headless GL contexts (EGL surfaceless) have no
   // default framebuffer to draw to.
@@ -303,6 +303,8 @@ static gboolean gst_projectm_gl_start(GstGLBaseAudioVisualizer *glav) {
       GST_ERROR_OBJECT(plugin, "ProjectM could not be initialized");
       return FALSE;
     }
+    plugin->priv->last_pts = GST_CLOCK_TIME_NONE;
+    plugin->priv->time = 0;
     gl_error_handler(glav->context, plugin);
   }
 
@@ -358,23 +360,23 @@ static gboolean gst_projectm_setup(GstGLBaseAudioVisualizer *glav) {
   return TRUE;
 }
 
-static double get_seconds_since_first_frame(GstProjectM *plugin,
-                                            GstVideoFrame *frame) {
-  if (!plugin->priv->first_frame_received) {
-    // Store the timestamp of the first frame
-    plugin->priv->first_frame_time = GST_BUFFER_PTS(frame->buffer);
-    plugin->priv->first_frame_received = TRUE;
-    return 0.0;
+// Timestamps go backwards when seeking. projectM's beat detection doesn't
+// recover from that, so only pass on the time between frames.
+static double advance_time(GstProjectM *plugin, GstVideoFrame *frame) {
+  const GstClockTime pts = GST_BUFFER_PTS(frame->buffer);
+  const GstClockTime last_pts = plugin->priv->last_pts;
+
+  if (GST_CLOCK_TIME_IS_VALID(pts) && GST_CLOCK_TIME_IS_VALID(last_pts)) {
+    const GstClockTime elapsed =
+        pts > last_pts ? pts - last_pts
+                       : gst_util_uint64_scale(GST_SECOND, frame->info.fps_d,
+                                               frame->info.fps_n);
+    plugin->priv->time += (double)elapsed / GST_SECOND;
   }
+  if (GST_CLOCK_TIME_IS_VALID(pts))
+    plugin->priv->last_pts = pts;
 
-  // Calculate elapsed time
-  GstClockTime current_time = GST_BUFFER_PTS(frame->buffer);
-  GstClockTime elapsed_time = current_time - plugin->priv->first_frame_time;
-
-  // Convert to fractional seconds
-  gdouble elapsed_seconds = (gdouble)elapsed_time / GST_SECOND;
-
-  return elapsed_seconds;
+  return plugin->priv->time;
 }
 
 static void add_float_samples(GstProjectM *plugin, const gfloat *data,
@@ -405,9 +407,7 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
   gboolean result = TRUE;
 
   // get current gst (PTS) time and set projectM time
-  double seconds_since_first_frame =
-      get_seconds_since_first_frame(plugin, video);
-  projectm_set_frame_time(plugin->priv->handle, seconds_since_first_frame);
+  projectm_set_frame_time(plugin->priv->handle, advance_time(plugin, video));
 
   // AUDIO
   gst_buffer_map(audio, &audioMap, GST_MAP_READ);
