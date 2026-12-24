@@ -27,11 +27,16 @@ jobs:
           repository: 'projectM-visualizer/projectm'
           submodules: 'recursive'
 
+      # The env context doesn't have the runner's own variables
+      - name: Get Image Version
+        id: image
+        run: echo "version=$Env:ImageVersion" >> $Env:GITHUB_OUTPUT
+
       - name: Cache vcpkg Packages
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/vcpkg-cache
-          key: vcpkg-${{ github.job }}-${{ env.ImageVersion }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          key: vcpkg-${{ github.job }}-${{ steps.image.outputs.version }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
           restore-keys: vcpkg-${{ github.job }}-
 
       - name: Get ProjectM Git Hash
@@ -78,12 +83,17 @@ jobs:
         with:
           submodules: 'recursive'
 
+      # The env context doesn't have the runner's own variables
+      - name: Get Image Version
+        id: image
+        run: echo "version=$Env:ImageVersion" >> $Env:GITHUB_OUTPUT
+
       - name: Restore vcpkg Packages
         id: vcpkg-cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ github.workspace }}/vcpkg-cache
-          key: vcpkg-${{ github.job }}-${{ env.ImageVersion }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          key: vcpkg-${{ github.job }}-${{ steps.image.outputs.version }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
           restore-keys: vcpkg-${{ github.job }}-
 
       - name: Download Artifact

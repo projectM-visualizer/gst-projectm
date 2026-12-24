@@ -352,9 +352,9 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
   const size_t height = GST_VIDEO_FRAME_HEIGHT(video);
   size_t window_width, window_height;
 
-  projectm_set_fps(
-      plugin->priv->handle,
-      gst_util_uint64_scale_round(1, video->info.fps_n, video->info.fps_d));
+  projectm_set_fps(plugin->priv->handle,
+                   MAX(1, gst_util_uint64_scale_round(1, video->info.fps_n,
+                                                      video->info.fps_d)));
 
   // The caps can change while playing. The size has to match the frame, or
   // ReadPixels writes past the end of it.
