@@ -7,6 +7,9 @@
 #include <GL/glew.h>
 #endif
 #include <gst/gl/gstglfuncs.h>
+#include <math.h>
+#include <string.h>
+
 #include <gst/gst.h>
 #include <gst/pbutils/gstaudiovisualizer.h>
 
@@ -363,6 +366,25 @@ static double get_seconds_since_first_frame(GstProjectM *plugin,
   return elapsed_seconds;
 }
 
+static void add_float_samples(GstProjectM *plugin, const gfloat *data,
+                              guint samples) {
+  gfloat *clean = NULL;
+
+  // A single NaN would stop projectM from reacting to the audio for good
+  for (guint i = 0; i < samples * 2; i++) {
+    if (!isfinite(data[i])) {
+      if (!clean) {
+        clean = g_new(gfloat, samples * 2);
+        memcpy(clean, data, samples * 2 * sizeof(gfloat));
+      }
+      clean[i] = 0;
+    }
+  }
+  projectm_pcm_add_float(plugin->priv->handle, clean ? clean : data, samples,
+                         PROJECTM_STEREO);
+  g_free(clean);
+}
+
 // TODO: CLEANUP & ADD DEBUGGING
 static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
                                     GstBuffer *audio, GstVideoFrame *video) {
@@ -388,8 +410,7 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
   const guint samples = audioMap.size / GST_AUDIO_INFO_BPF(ainfo);
 
   if (GST_AUDIO_INFO_FORMAT(ainfo) == GST_AUDIO_FORMAT_F32) {
-    projectm_pcm_add_float(plugin->priv->handle, (const float *)audioMap.data,
-                           samples, PROJECTM_STEREO);
+    add_float_samples(plugin, (const gfloat *)audioMap.data, samples);
   } else {
     projectm_pcm_add_int16(plugin->priv->handle, (const gint16 *)audioMap.data,
                            samples, PROJECTM_STEREO);
@@ -406,9 +427,9 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
   const size_t height = GST_VIDEO_FRAME_HEIGHT(video);
   size_t window_width, window_height;
 
-  projectm_set_fps(
-      plugin->priv->handle,
-      gst_util_uint64_scale_round(1, video->info.fps_n, video->info.fps_d));
+  projectm_set_fps(plugin->priv->handle,
+                   MAX(1, gst_util_uint64_scale_round(1, video->info.fps_n,
+                                                      video->info.fps_d)));
 
   // The caps can change while playing. The size has to match the frame, or
   // ReadPixels writes past the end of it.

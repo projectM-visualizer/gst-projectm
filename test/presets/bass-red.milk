@@ -1,0 +1,13 @@
+[preset00]
+// Red while there is bass, black when there is none or its value is broken.
+// Used by test/unit/test_render.c.
+fDecay=0
+warp=0
+fWaveAlpha=0
+ob_size=0
+ib_size=0.5
+ib_r=0
+ib_g=0
+ib_b=0
+ib_a=1
+per_frame_1=ib_r=above(bass_att,0.2)*below(bass_att,1000);
