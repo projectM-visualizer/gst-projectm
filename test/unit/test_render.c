@@ -6,12 +6,16 @@
 #include <glib/gstdio.h>
 #include <gst/audio/audio.h>
 #include <gst/check/gstcheck.h>
+#include <gst/check/gstharness.h>
 #include <gst/video/video.h>
+#include <math.h>
 
 #define WIDTH 64
 #define HEIGHT 48
 #define RED_PRESET FIXTURES_DIR "/solid-red.milk"
 #define WAVE_PRESET FIXTURES_DIR "/../presets/200-wave.milk"
+
+#define BASS_PRESET FIXTURES_DIR "/../presets/bass-red.milk"
 
 #define SOURCE "audiotestsrc wave=silence num-buffers=30 ! audioconvert ! "
 #define SINK                                                                   \
@@ -140,6 +144,36 @@ GST_START_TEST(test_composite_shader) {
 }
 GST_END_TEST;
 
+static void grab_frame(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                       gpointer data);
+
+GST_START_TEST(test_orientation) {
+  GstElement *pipeline =
+      create_pipeline(SOURCE "projectm preset=" FIXTURES_DIR
+                             "/../presets/top-red.milk" SINK "out");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstBuffer *last = NULL;
+  GstMapInfo map;
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(grab_frame), &last);
+  play_until_eos(pipeline);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+
+  fail_unless(last != NULL, "no frames rendered");
+  gst_buffer_map(last, &map, GST_MAP_READ);
+  for (gint y = 0; y < HEIGHT; y++) {
+    const guint8 red = map.data[(y * WIDTH + WIDTH / 2) * 4 + 3];
+    if (y < HEIGHT / 4 - 1)
+      fail_unless(red > 200, "row %d from the top is not red", y);
+    else if (y > HEIGHT / 4 + 1)
+      fail_unless(red < 50, "row %d from the top is red", y);
+  }
+  gst_buffer_unmap(last, &map);
+  gst_buffer_unref(last);
+}
+GST_END_TEST;
+
 /* Without shuffling, directories play in alphabetical order */
 GST_START_TEST(test_directory_order) {
   gchar *dir = g_dir_make_tmp("projectm-XXXXXX", NULL);
@@ -264,6 +298,90 @@ GST_START_TEST(test_audio_reaches_preset) {
 }
 GST_END_TEST;
 
+static void set_audio_format(GstHarness *h, const gchar *format) {
+  gchar *caps = g_strdup_printf("audio/x-raw,format=%s,rate=44100,channels=2,"
+                                "channel-mask=(bitmask)3,layout=interleaved",
+                                format);
+  gst_harness_set_src_caps_str(h, caps);
+  g_free(caps);
+}
+
+/* Pushes 1001 samples, a sine on the left channel and silence on the right.
+ * With broken set, all samples are NaN. */
+static void push_left(GstHarness *h, guint index, gboolean is_float,
+                      gboolean broken) {
+  const guint samples = 1001;
+  GstBuffer *buffer =
+      gst_buffer_new_allocate(NULL, samples * (is_float ? 8 : 4), NULL);
+  GstMapInfo map;
+
+  gst_buffer_map(buffer, &map, GST_MAP_WRITE);
+  for (guint i = 0; i < samples; i++) {
+    const gdouble value = broken ? NAN : 0.5 * sin(i * 0.02);
+    if (is_float) {
+      ((gfloat *)map.data)[2 * i] = value;
+      ((gfloat *)map.data)[2 * i + 1] = broken ? NAN : 0;
+    } else {
+      ((gint16 *)map.data)[2 * i] = value * 32000;
+      ((gint16 *)map.data)[2 * i + 1] = 0;
+    }
+  }
+  gst_buffer_unmap(buffer, &map);
+  GST_BUFFER_PTS(buffer) =
+      gst_util_uint64_scale(index, samples * GST_SECOND, 44100);
+  fail_unless_equals_int(gst_harness_push(h, buffer), GST_FLOW_OK);
+}
+
+static gboolean last_is_red(GstHarness *h) {
+  GstBuffer *last = NULL, *buffer;
+  GstMapInfo map;
+  gboolean red;
+
+  while ((buffer = gst_harness_try_pull(h))) {
+    gst_buffer_replace(&last, buffer);
+    gst_buffer_unref(buffer);
+  }
+  fail_unless(last != NULL, "no frames rendered");
+  gst_buffer_map(last, &map, GST_MAP_READ);
+  red = map.data[(HEIGHT / 2 * WIDTH + WIDTH / 8) * 4 + 3] > 128;
+  gst_buffer_unmap(last, &map);
+  gst_buffer_unref(last);
+  return red;
+}
+
+static GstHarness *create_bass_harness(void) {
+  return gst_harness_new_parse("projectm preset=" BASS_PRESET
+                               " ! capsfilter caps=video/x-raw,"
+                               "format=ABGR,width=64,height=48,framerate=30/1");
+}
+
+/* Samples left from the old format must not be read as the new one. That
+ * swapped the channels for the rest of the stream. */
+GST_START_TEST(test_audio_format_change) {
+  GstHarness *h = create_bass_harness();
+
+  set_audio_format(h, GST_AUDIO_NE(S16));
+  for (guint i = 0; i < 11; i++)
+    push_left(h, i, FALSE, FALSE);
+  set_audio_format(h, GST_AUDIO_NE(F32));
+  for (guint i = 11; i < 100; i++)
+    push_left(h, i, TRUE, FALSE);
+  fail_unless(last_is_red(h), "left channel is gone after the change");
+  gst_harness_teardown(h);
+}
+GST_END_TEST;
+
+GST_START_TEST(test_nan_samples) {
+  GstHarness *h = create_bass_harness();
+
+  set_audio_format(h, GST_AUDIO_NE(F32));
+  for (guint i = 0; i < 100; i++)
+    push_left(h, i, TRUE, i == 20);
+  fail_unless(last_is_red(h), "no bass after a buffer of NaNs");
+  gst_harness_teardown(h);
+}
+GST_END_TEST;
+
 static void change_size(GstElement *sink, GstBuffer *buffer, GstPad *pad,
                         gpointer data) {
   GstElement *filter = data;
@@ -363,6 +481,37 @@ GST_START_TEST(test_frame_rate) {
 }
 GST_END_TEST;
 
+static void expect_error(const gchar *description) {
+  GstElement *pipeline = create_pipeline(description);
+  GstBus *bus = gst_element_get_bus(pipeline);
+  GstMessage *msg;
+
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  msg = gst_bus_timed_pop_filtered(bus, 30 * GST_SECOND,
+                                   GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+  fail_unless(msg != NULL, "pipeline did not finish");
+  fail_unless_equals_int(GST_MESSAGE_TYPE(msg), GST_MESSAGE_ERROR);
+  gst_message_unref(msg);
+  gst_object_unref(bus);
+  /* Must not hang */
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(pipeline);
+}
+
+/* There would be frames without any audio */
+GST_START_TEST(test_frame_rate_above_sample_rate) {
+  expect_error(SOURCE "projectm ! video/x-raw,width=64,height=48,"
+                      "framerate=50000/1 ! fakesink");
+}
+GST_END_TEST;
+
+/* Too large for a texture. Must not hang or bring down the process. */
+GST_START_TEST(test_failed_render) {
+  expect_error(SOURCE "projectm ! video/x-raw,width=40000,height=16,"
+                      "framerate=30/1 ! fakesink");
+}
+GST_END_TEST;
+
 static Suite *render_suite(void) {
   Suite *s = suite_create("render");
   TCase *tc = tcase_create("general");
@@ -372,6 +521,7 @@ static Suite *render_suite(void) {
   tcase_add_loop_test(tc, test_preset_is_loaded, 0,
                       G_N_ELEMENTS(red_properties));
   tcase_add_test(tc, test_composite_shader);
+  tcase_add_test(tc, test_orientation);
   tcase_add_test(tc, test_directory_order);
   tcase_add_test(tc, test_directory_without_playlist);
   tcase_add_test(tc, test_missing_preset);
@@ -380,7 +530,11 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_resize);
   tcase_add_loop_test(tc, test_audio_reaches_preset, 0,
                       G_N_ELEMENTS(audio_formats));
+  tcase_add_test(tc, test_audio_format_change);
+  tcase_add_test(tc, test_nan_samples);
   tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
+  tcase_add_test(tc, test_frame_rate_above_sample_rate);
+  tcase_add_test(tc, test_failed_render);
   return s;
 }
 
