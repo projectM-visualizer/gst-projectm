@@ -171,6 +171,84 @@ GST_START_TEST(test_restart) {
 }
 GST_END_TEST;
 
+static const struct {
+  gint fps_n, fps_d;
+  gint buffer_samples;
+} frame_rates[] = {{24, 1, 1024},      {30, 1, 1024}, {30, 1, 4410},
+                   {60, 1, 1024},      {60, 1, 100},  {30000, 1001, 1024},
+                   {60000, 1001, 4410}};
+
+typedef struct {
+  gint fps_n, fps_d;
+  guint frames;
+} FrameClock;
+
+static void check_timestamp(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                            gpointer data) {
+  FrameClock *clock = data;
+  GstClockTime expected = gst_util_uint64_scale(
+      clock->frames, GST_SECOND * clock->fps_d, clock->fps_n);
+  GstClockTimeDiff diff = GST_CLOCK_DIFF(expected, GST_BUFFER_PTS(buffer));
+
+  /* Frames start on a whole audio sample */
+  fail_unless(ABS(diff) <= GST_SECOND / 44100 + 1,
+              "frame %u is off by %" G_GINT64_FORMAT " ns", clock->frames,
+              diff);
+  clock->frames++;
+}
+
+/* The frame rate must not depend on the size of the audio buffers, and the
+ * video has to be as long as the audio. */
+GST_START_TEST(test_frame_rate) {
+  const gint buffer_samples = frame_rates[__i__].buffer_samples;
+  const gint buffers = 2 * 44100 / buffer_samples;
+  FrameClock clock = {frame_rates[__i__].fps_n, frame_rates[__i__].fps_d, 0};
+  gchar *description = g_strdup_printf(
+      "audiotestsrc wave=silence samplesperbuffer=%d num-buffers=%d ! "
+      "audio/x-raw,rate=44100 ! audioconvert ! projectm ! "
+      "video/x-raw,width=64,height=48,framerate=%d/%d ! "
+      "fakesink name=out sync=false signal-handoffs=true",
+      buffer_samples, buffers, clock.fps_n, clock.fps_d);
+  GstElement *pipeline = create_pipeline(description);
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(check_timestamp), &clock);
+  gst_object_unref(sink);
+  play_until_eos(pipeline);
+  gst_object_unref(pipeline);
+  g_free(description);
+
+  fail_unless_equals_int(
+      clock.frames,
+      gst_util_uint64_scale_ceil((guint64)buffer_samples * buffers, clock.fps_n,
+                                 (guint64)44100 * clock.fps_d));
+}
+GST_END_TEST;
+
+static void expect_error(const gchar *description) {
+  GstElement *pipeline = create_pipeline(description);
+  GstBus *bus = gst_element_get_bus(pipeline);
+  GstMessage *msg;
+
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  msg = gst_bus_timed_pop_filtered(bus, 30 * GST_SECOND,
+                                   GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+  fail_unless(msg != NULL, "pipeline did not finish");
+  fail_unless_equals_int(GST_MESSAGE_TYPE(msg), GST_MESSAGE_ERROR);
+  gst_message_unref(msg);
+  gst_object_unref(bus);
+  /* Must not hang */
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(pipeline);
+}
+
+/* There would be frames without any audio */
+GST_START_TEST(test_frame_rate_above_sample_rate) {
+  expect_error(SOURCE "projectm ! video/x-raw,width=64,height=48,"
+                      "framerate=50000/1 ! fakesink");
+}
+GST_END_TEST;
+
 static Suite *render_suite(void) {
   Suite *s = suite_create("render");
   TCase *tc = tcase_create("general");
@@ -183,6 +261,8 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_missing_preset);
   tcase_add_test(tc, test_two_elements);
   tcase_add_test(tc, test_restart);
+  tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
+  tcase_add_test(tc, test_frame_rate_above_sample_rate);
   return s;
 }
 

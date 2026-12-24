@@ -35,6 +35,7 @@
 #endif
 
 #include "gstglbaseaudiovisualizer.h"
+#include <gst/base/gstadapter.h>
 #include <gst/gl/gl.h>
 
 /**
@@ -64,6 +65,12 @@ struct _GstGLBaseAudioVisualizerPrivate {
   gboolean gl_started;
 
   GRecMutex context_lock;
+
+  /* Audio not rendered yet, starting at the next video frame. Only used from
+   * the streaming thread, or while it is stopped. */
+  GstAdapter *adapter;
+  guint64 frame_index; /* frames since the last discontinuity */
+  GstPadChainFunction parent_chain;
 };
 
 /* Properties */
@@ -117,6 +124,13 @@ static gboolean gst_gl_base_audio_visualizer_find_gl_context_unlocked(
 
 static gboolean gst_gl_base_audio_visualizer_setup(GstAudioVisualizer *gstav);
 
+static GstFlowReturn gst_gl_base_audio_visualizer_chain(GstPad *pad,
+                                                        GstObject *parent,
+                                                        GstBuffer *buffer);
+static GstPadProbeReturn
+gst_gl_base_audio_visualizer_sink_event(GstPad *pad, GstPadProbeInfo *info,
+                                        gpointer data);
+
 static void
 gst_gl_base_audio_visualizer_class_init(GstGLBaseAudioVisualizerClass *klass) {
   GObjectClass *gobject_class = G_OBJECT_CLASS(klass);
@@ -155,6 +169,18 @@ static void gst_gl_base_audio_visualizer_init(GstGLBaseAudioVisualizer *glav) {
   glav->priv->gl_result = TRUE;
   glav->context = NULL;
   g_rec_mutex_init(&glav->priv->context_lock);
+
+  glav->priv->adapter = gst_adapter_new();
+  GstPad *sinkpad = gst_element_get_static_pad(GST_ELEMENT(glav), "sink");
+  glav->priv->parent_chain = GST_PAD_CHAINFUNC(sinkpad);
+  gst_pad_set_chain_function(
+      sinkpad, GST_DEBUG_FUNCPTR(gst_gl_base_audio_visualizer_chain));
+  gst_pad_add_probe(sinkpad,
+                    GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM |
+                        GST_PAD_PROBE_TYPE_EVENT_FLUSH,
+                    gst_gl_base_audio_visualizer_sink_event, glav, NULL);
+  gst_object_unref(sinkpad);
+
   gst_gl_base_audio_visualizer_start(glav);
 }
 
@@ -163,6 +189,7 @@ static void gst_gl_base_audio_visualizer_finalize(GObject *object) {
   gst_gl_base_audio_visualizer_stop(glav);
 
   g_rec_mutex_clear(&glav->priv->context_lock);
+  g_object_unref(glav->priv->adapter);
 
   G_OBJECT_CLASS(parent_class)->finalize(object);
 }
@@ -271,9 +298,125 @@ static gboolean gst_gl_base_audio_visualizer_setup(GstAudioVisualizer *gstav) {
   GstGLBaseAudioVisualizerClass *glav_class =
       GST_GL_BASE_AUDIO_VISUALIZER_GET_CLASS(gstav);
 
+  if (gstav->req_spf == 0) {
+    GST_ERROR_OBJECT(glav, "The frame rate is higher than the sample rate");
+    return FALSE;
+  }
+
   // cascade setup to the derived plugin after gl initialization has been
   // completed
   return glav_class->setup(glav);
+}
+
+static void
+gst_gl_base_audio_visualizer_clear_audio(GstGLBaseAudioVisualizer *glav) {
+  gst_adapter_clear(glav->priv->adapter);
+  glav->priv->frame_index = 0;
+}
+
+/* Renders the frames covered by the queued audio. With drain set, the rest is
+ * padded with silence instead of waiting for more.
+ *
+ * GstAudioVisualizer keeps the last req_spf samples of every input buffer and
+ * renders them again with the next one, so the number of frames it outputs
+ * depends on the size of the input buffers instead of on the frame rate. It
+ * outputs exactly one frame for a buffer of req_spf samples if it has no
+ * leftover samples, and DISCONT makes it drop those. */
+static GstFlowReturn
+gst_gl_base_audio_visualizer_render_queued(GstGLBaseAudioVisualizer *glav,
+                                           GstPad *pad, gboolean drain) {
+  GstAudioVisualizer *scope = GST_AUDIO_VISUALIZER(glav);
+  GstAdapter *adapter = glav->priv->adapter;
+  GstPad *srcpad = GST_PAD(GST_ELEMENT(glav)->srcpads->data);
+  GstFlowReturn ret = GST_FLOW_OK;
+
+  while (ret == GST_FLOW_OK && gst_adapter_available(adapter) > 0) {
+    if (gst_pad_needs_reconfigure(srcpad) ||
+        GST_VIDEO_INFO_FPS_N(&scope->vinfo) == 0) {
+      /* An empty buffer only negotiates the output format */
+      GstBuffer *empty = gst_buffer_new();
+      GST_BUFFER_FLAG_SET(empty, GST_BUFFER_FLAG_DISCONT);
+      ret = glav->priv->parent_chain(pad, GST_OBJECT(glav), empty);
+      if (ret != GST_FLOW_OK)
+        break;
+      if (GST_VIDEO_INFO_FPS_N(&scope->vinfo) == 0)
+        return GST_FLOW_NOT_NEGOTIATED;
+    }
+
+    const gint rate = GST_AUDIO_INFO_RATE(&scope->ainfo);
+    const gint bpf = GST_AUDIO_INFO_BPF(&scope->ainfo);
+    const gint fps_n = GST_VIDEO_INFO_FPS_N(&scope->vinfo);
+    const gint fps_d = GST_VIDEO_INFO_FPS_D(&scope->vinfo);
+    const guint64 frame = glav->priv->frame_index;
+
+    /* Frames don't have to cover a whole number of samples. Work from the
+     * frame number so that rounding errors don't add up. */
+    const gsize advance =
+        bpf * (gst_util_uint64_scale(frame + 1, (guint64)rate * fps_d, fps_n) -
+               gst_util_uint64_scale(frame, (guint64)rate * fps_d, fps_n));
+    const gsize size = (gsize)scope->req_spf * bpf;
+    const gsize available = gst_adapter_available(adapter);
+    GstBuffer *buffer;
+    GstClockTime pts;
+    guint64 distance;
+
+    if (available < MAX(size, advance) && !drain)
+      break;
+
+    pts = gst_adapter_prev_pts(adapter, &distance);
+    if (GST_CLOCK_TIME_IS_VALID(pts))
+      pts += gst_util_uint64_scale(distance / bpf, GST_SECOND, rate);
+
+    if (available >= size) {
+      buffer = gst_buffer_make_writable(gst_adapter_get_buffer(adapter, size));
+    } else {
+      GstMapInfo map;
+      buffer = gst_buffer_new_allocate(NULL, size, NULL);
+      gst_buffer_map(buffer, &map, GST_MAP_WRITE);
+      gst_adapter_copy(adapter, map.data, 0, available);
+      memset(map.data + available, 0, size - available);
+      gst_buffer_unmap(buffer, &map);
+    }
+    GST_BUFFER_PTS(buffer) = pts;
+    GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DISCONT);
+
+    gst_adapter_flush(adapter, MIN(advance, available));
+    glav->priv->frame_index++;
+
+    ret = glav->priv->parent_chain(pad, GST_OBJECT(glav), buffer);
+  }
+
+  return ret;
+}
+
+static GstFlowReturn gst_gl_base_audio_visualizer_chain(GstPad *pad,
+                                                        GstObject *parent,
+                                                        GstBuffer *buffer) {
+  GstGLBaseAudioVisualizer *glav = GST_GL_BASE_AUDIO_VISUALIZER(parent);
+
+  if (GST_BUFFER_IS_DISCONT(buffer))
+    gst_gl_base_audio_visualizer_clear_audio(glav);
+
+  gst_adapter_push(glav->priv->adapter, buffer);
+  return gst_gl_base_audio_visualizer_render_queued(glav, pad, FALSE);
+}
+
+static GstPadProbeReturn
+gst_gl_base_audio_visualizer_sink_event(GstPad *pad, GstPadProbeInfo *info,
+                                        gpointer data) {
+  GstGLBaseAudioVisualizer *glav = GST_GL_BASE_AUDIO_VISUALIZER(data);
+
+  switch (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info))) {
+  case GST_EVENT_EOS:
+    gst_gl_base_audio_visualizer_render_queued(glav, pad, TRUE);
+    break;
+  case GST_EVENT_FLUSH_STOP:
+    gst_gl_base_audio_visualizer_clear_audio(glav);
+    break;
+  default:
+    break;
+  }
+  return GST_PAD_PROBE_OK;
 }
 
 static gboolean gst_gl_base_audio_visualizer_default_gl_render(
@@ -573,6 +716,9 @@ gst_gl_base_audio_visualizer_change_state(GstElement *element,
     return ret;
 
   switch (transition) {
+  case GST_STATE_CHANGE_PAUSED_TO_READY:
+    gst_gl_base_audio_visualizer_clear_audio(glav);
+    break;
   case GST_STATE_CHANGE_READY_TO_NULL:
     g_rec_mutex_lock(&glav->priv->context_lock);
     gst_clear_object(&glav->priv->other_context);
