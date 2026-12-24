@@ -9,7 +9,7 @@
 * [CMake](https://cmake.org/download/) (3.8 or higher)
 * [Brew](https://brew.sh/)
 * [GStreamer](https://gstreamer.freedesktop.org/download/) (1.16 or higher)
-* [ProjectM](https://github.com/projectM-visualizer/projectm) (4.0 or higher)
+* [ProjectM](https://github.com/projectM-visualizer/projectm) (4.2 or higher, or a build of its master branch)
 
 ### Building
 
