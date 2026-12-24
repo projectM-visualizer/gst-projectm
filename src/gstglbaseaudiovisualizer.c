@@ -410,6 +410,15 @@ gst_gl_base_audio_visualizer_sink_event(GstPad *pad, GstPadProbeInfo *info,
   case GST_EVENT_EOS:
     gst_gl_base_audio_visualizer_render_queued(glav, pad, TRUE);
     break;
+  case GST_EVENT_CAPS: {
+    /* What is queued still has the old format */
+    GstCaps *old_caps = gst_pad_get_current_caps(pad), *caps;
+    gst_event_parse_caps(GST_PAD_PROBE_INFO_EVENT(info), &caps);
+    if (old_caps && !gst_caps_is_equal(old_caps, caps))
+      gst_gl_base_audio_visualizer_render_queued(glav, pad, TRUE);
+    gst_clear_caps(&old_caps);
+    break;
+  }
   case GST_EVENT_FLUSH_STOP:
     gst_gl_base_audio_visualizer_clear_audio(glav);
     break;

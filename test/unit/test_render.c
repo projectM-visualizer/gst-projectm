@@ -5,12 +5,16 @@
 
 #include <gst/audio/audio.h>
 #include <gst/check/gstcheck.h>
+#include <gst/check/gstharness.h>
 #include <gst/video/video.h>
+#include <math.h>
 
 #define WIDTH 64
 #define HEIGHT 48
 #define RED_PRESET FIXTURES_DIR "/solid-red.milk"
 #define WAVE_PRESET FIXTURES_DIR "/../presets/200-wave.milk"
+
+#define BASS_PRESET FIXTURES_DIR "/../presets/bass-red.milk"
 
 #define SOURCE "audiotestsrc wave=silence num-buffers=30 ! audioconvert ! "
 #define SINK                                                                   \
@@ -222,6 +226,90 @@ GST_START_TEST(test_audio_reaches_preset) {
 }
 GST_END_TEST;
 
+static void set_audio_format(GstHarness *h, const gchar *format) {
+  gchar *caps = g_strdup_printf("audio/x-raw,format=%s,rate=44100,channels=2,"
+                                "channel-mask=(bitmask)3,layout=interleaved",
+                                format);
+  gst_harness_set_src_caps_str(h, caps);
+  g_free(caps);
+}
+
+/* Pushes 1001 samples, a sine on the left channel and silence on the right.
+ * With broken set, all samples are NaN. */
+static void push_left(GstHarness *h, guint index, gboolean is_float,
+                      gboolean broken) {
+  const guint samples = 1001;
+  GstBuffer *buffer =
+      gst_buffer_new_allocate(NULL, samples * (is_float ? 8 : 4), NULL);
+  GstMapInfo map;
+
+  gst_buffer_map(buffer, &map, GST_MAP_WRITE);
+  for (guint i = 0; i < samples; i++) {
+    const gdouble value = broken ? NAN : 0.5 * sin(i * 0.02);
+    if (is_float) {
+      ((gfloat *)map.data)[2 * i] = value;
+      ((gfloat *)map.data)[2 * i + 1] = broken ? NAN : 0;
+    } else {
+      ((gint16 *)map.data)[2 * i] = value * 32000;
+      ((gint16 *)map.data)[2 * i + 1] = 0;
+    }
+  }
+  gst_buffer_unmap(buffer, &map);
+  GST_BUFFER_PTS(buffer) =
+      gst_util_uint64_scale(index, samples * GST_SECOND, 44100);
+  fail_unless_equals_int(gst_harness_push(h, buffer), GST_FLOW_OK);
+}
+
+static gboolean last_is_red(GstHarness *h) {
+  GstBuffer *last = NULL, *buffer;
+  GstMapInfo map;
+  gboolean red;
+
+  while ((buffer = gst_harness_try_pull(h))) {
+    gst_buffer_replace(&last, buffer);
+    gst_buffer_unref(buffer);
+  }
+  fail_unless(last != NULL, "no frames rendered");
+  gst_buffer_map(last, &map, GST_MAP_READ);
+  red = map.data[(HEIGHT / 2 * WIDTH + WIDTH / 8) * 4 + 3] > 128;
+  gst_buffer_unmap(last, &map);
+  gst_buffer_unref(last);
+  return red;
+}
+
+static GstHarness *create_bass_harness(void) {
+  return gst_harness_new_parse("projectm preset=" BASS_PRESET
+                               " ! capsfilter caps=video/x-raw,"
+                               "format=ABGR,width=64,height=48,framerate=30/1");
+}
+
+/* Samples left from the old format must not be read as the new one. That
+ * swapped the channels for the rest of the stream. */
+GST_START_TEST(test_audio_format_change) {
+  GstHarness *h = create_bass_harness();
+
+  set_audio_format(h, GST_AUDIO_NE(S16));
+  for (guint i = 0; i < 11; i++)
+    push_left(h, i, FALSE, FALSE);
+  set_audio_format(h, GST_AUDIO_NE(F32));
+  for (guint i = 11; i < 100; i++)
+    push_left(h, i, TRUE, FALSE);
+  fail_unless(last_is_red(h), "left channel is gone after the change");
+  gst_harness_teardown(h);
+}
+GST_END_TEST;
+
+GST_START_TEST(test_nan_samples) {
+  GstHarness *h = create_bass_harness();
+
+  set_audio_format(h, GST_AUDIO_NE(F32));
+  for (guint i = 0; i < 100; i++)
+    push_left(h, i, TRUE, i == 20);
+  fail_unless(last_is_red(h), "no bass after a buffer of NaNs");
+  gst_harness_teardown(h);
+}
+GST_END_TEST;
+
 static void change_size(GstElement *sink, GstBuffer *buffer, GstPad *pad,
                         gpointer data) {
   GstElement *filter = data;
@@ -360,6 +448,8 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_resize);
   tcase_add_loop_test(tc, test_audio_reaches_preset, 0,
                       G_N_ELEMENTS(audio_formats));
+  tcase_add_test(tc, test_audio_format_change);
+  tcase_add_test(tc, test_nan_samples);
   tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
   tcase_add_test(tc, test_frame_rate_above_sample_rate);
   return s;
