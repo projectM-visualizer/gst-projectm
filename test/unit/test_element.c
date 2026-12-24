@@ -118,6 +118,9 @@ GST_START_TEST(test_pad_caps) {
   check_pad_accepts("sink", "audio/x-raw,format=" GST_AUDIO_NE(
                                 S16) ",layout=interleaved,channels=2,"
                                      "rate=44100");
+  check_pad_accepts("sink", "audio/x-raw,format=" GST_AUDIO_NE(
+                                F32) ",layout=interleaved,channels=2,"
+                                     "rate=44100");
   check_pad_accepts("src", "video/x-raw,format=ABGR,width=320,height=240,"
                            "framerate=30/1");
 }

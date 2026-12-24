@@ -7,6 +7,9 @@
 #include <GL/glew.h>
 #endif
 #include <gst/gl/gstglfuncs.h>
+#include <math.h>
+#include <string.h>
+
 #include <gst/gst.h>
 #include <gst/pbutils/gstaudiovisualizer.h>
 
@@ -317,6 +320,25 @@ static double get_seconds_since_first_frame(GstProjectM *plugin,
   return elapsed_seconds;
 }
 
+static void add_float_samples(GstProjectM *plugin, const gfloat *data,
+                              guint samples) {
+  gfloat *clean = NULL;
+
+  // A single NaN would stop projectM from reacting to the audio for good
+  for (guint i = 0; i < samples * 2; i++) {
+    if (!isfinite(data[i])) {
+      if (!clean) {
+        clean = g_new(gfloat, samples * 2);
+        memcpy(clean, data, samples * 2 * sizeof(gfloat));
+      }
+      clean[i] = 0;
+    }
+  }
+  projectm_pcm_add_float(plugin->priv->handle, clean ? clean : data, samples,
+                         PROJECTM_STEREO);
+  g_free(clean);
+}
+
 // TODO: CLEANUP & ADD DEBUGGING
 static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
                                     GstBuffer *audio, GstVideoFrame *video) {
@@ -338,8 +360,15 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
   //                  audioMap.size / 8, audio->offset, audio->offset_end,
   //                  bscope->ainfo.rate, bscope->vinfo.fps_n, bscope->req_spf);
 
-  projectm_pcm_add_int16(plugin->priv->handle, (gint16 *)audioMap.data,
-                         audioMap.size / 4, PROJECTM_STEREO);
+  const GstAudioInfo *ainfo = &GST_AUDIO_VISUALIZER(glav)->ainfo;
+  const guint samples = audioMap.size / GST_AUDIO_INFO_BPF(ainfo);
+
+  if (GST_AUDIO_INFO_FORMAT(ainfo) == GST_AUDIO_FORMAT_F32) {
+    add_float_samples(plugin, (const gfloat *)audioMap.data, samples);
+  } else {
+    projectm_pcm_add_int16(plugin->priv->handle, (const gint16 *)audioMap.data,
+                           samples, PROJECTM_STEREO);
+  }
 
   // GST_DEBUG_OBJECT(plugin, "Audio Data: %d %d %d %d", ((gint16
   // *)audioMap.data)[100], ((gint16 *)audioMap.data)[101], ((gint16

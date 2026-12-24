@@ -10,7 +10,7 @@ function(add_plugin_test name)
     cmake_parse_arguments(ARG "GL" "" "" ${ARGN})
 
     add_executable(test_${name} unit/test_${name}.c)
-    target_link_libraries(test_${name} PRIVATE PkgConfig::GST_CHECK)
+    target_link_libraries(test_${name} PRIVATE PkgConfig::GST_CHECK $<$<BOOL:${UNIX}>:m>)
     target_compile_definitions(test_${name} PRIVATE
         FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
     add_dependencies(test_${name} gstprojectm)
