@@ -2,14 +2,16 @@ name: Ubuntu Linux (x86_64)
 
 on:
   push:
-      branches: 
-        - "*"
-      tags:
-        - "*"
-    
+    branches:
+      - master
+    tags:
+      - "*"
+
   pull_request:
-      branches: 
-        - "*"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-projectm:
@@ -62,19 +64,13 @@ jobs:
 
   build-plugin:
     name: Build GST Plugin ProjectM
+    needs: build-projectm
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: 'recursive'
-
-      - name: Wait for ProjectM
-        uses: yogeshlonkar/wait-for-jobs@v0
-        with:
-          interval: '5000'
-          jobs: Build ProjectM
-          ttl: '15'
 
       - name: Download Artifact
         uses: actions/download-artifact@v4
