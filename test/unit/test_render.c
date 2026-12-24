@@ -456,6 +456,73 @@ GST_START_TEST(test_change_preset_while_stopped) {
 }
 GST_END_TEST;
 
+typedef struct {
+  guint frames;
+  guint frames_before_stream; /* when the last stream started */
+} StreamFrames;
+
+static GstPadProbeReturn count_stream_frames(GstPad *pad, GstPadProbeInfo *info,
+                                             gpointer data) {
+  StreamFrames *count = data;
+
+  if (info->type & GST_PAD_PROBE_TYPE_BUFFER)
+    count->frames++;
+  else if (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info)) ==
+           GST_EVENT_STREAM_START)
+    count->frames_before_stream = count->frames;
+  return GST_PAD_PROBE_OK;
+}
+
+/* Two songs in a row: the end of the first one is not a whole frame */
+GST_START_TEST(test_last_frame_of_stream) {
+  GstElement *pipeline =
+      create_pipeline("concat name=songs ! audioconvert ! projectm" SINK
+                      "out audiotestsrc num-buffers=21 ! songs. "
+                      "audiotestsrc num-buffers=21 ! songs.");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstPad *pad = gst_element_get_static_pad(sink, "sink");
+  StreamFrames count = {0};
+
+  gst_pad_add_probe(
+      pad, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+      count_stream_frames, &count, NULL);
+  play_until_eos(pipeline);
+  /* 21 buffers of 1024 samples last for 14.6 frames */
+  fail_unless_equals_int(count.frames_before_stream, 15);
+  fail_unless_equals_int(count.frames, 2 * 15);
+  gst_object_unref(pad);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
+/* Sending the same segment again must not cut frames short */
+GST_START_TEST(test_repeated_segment) {
+  GstHarness *h = gst_harness_new("projectm");
+  GstSegment segment;
+
+  gst_harness_set_src_caps_str(
+      h, "audio/x-raw,format=" GST_AUDIO_NE(
+             S16) ",rate=44100,channels=2,channel-mask=(bitmask)3,"
+                  "layout=interleaved");
+  gst_harness_set_sink_caps_str(
+      h, "video/x-raw,format=ABGR,width=64,height=48,framerate=30/1");
+  gst_segment_init(&segment, GST_FORMAT_TIME);
+  for (gint i = 0; i < 10; i++) {
+    GstBuffer *buffer = gst_buffer_new_allocate(NULL, 1000 * 4, NULL);
+
+    gst_buffer_memset(buffer, 0, 0, 1000 * 4);
+    GST_BUFFER_PTS(buffer) = gst_util_uint64_scale(i * 1000, GST_SECOND, 44100);
+    fail_unless(gst_harness_push_event(h, gst_event_new_segment(&segment)));
+    fail_unless_equals_int(gst_harness_push(h, buffer), GST_FLOW_OK);
+  }
+  fail_unless(gst_harness_push_event(h, gst_event_new_eos()));
+  /* 10000 samples last for 6.8 frames */
+  fail_unless_equals_int(gst_harness_buffers_received(h), 7);
+  gst_harness_teardown(h);
+}
+GST_END_TEST;
+
 static void set_new_gl_display(GstElement *element) {
   GstGLDisplay *display = gst_gl_display_new();
   GstContext *context = gst_context_new(GST_GL_DISPLAY_CONTEXT_TYPE, TRUE);
@@ -737,6 +804,8 @@ static Suite *render_suite(void) {
   tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
   tcase_add_test(tc, test_frame_rate_above_sample_rate);
   tcase_add_test(tc, test_failed_render);
+  tcase_add_test(tc, test_last_frame_of_stream);
+  tcase_add_test(tc, test_repeated_segment);
   tcase_add_test(tc, test_change_display);
   tcase_add_test(tc, test_change_display_while_playing);
   tcase_add_test(tc, test_set_display_twice);

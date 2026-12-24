@@ -414,6 +414,19 @@ gst_gl_base_audio_visualizer_sink_event(GstPad *pad, GstPadProbeInfo *info,
   GstGLBaseAudioVisualizer *glav = GST_GL_BASE_AUDIO_VISUALIZER(data);
 
   switch (GST_EVENT_TYPE(GST_PAD_PROBE_INFO_EVENT(info))) {
+  case GST_EVENT_SEGMENT: {
+    /* What is queued belongs to the old segment */
+    GstEvent *old = gst_pad_get_sticky_event(pad, GST_EVENT_SEGMENT, 0);
+    const GstSegment *old_segment = NULL, *segment;
+    gst_event_parse_segment(GST_PAD_PROBE_INFO_EVENT(info), &segment);
+    if (old)
+      gst_event_parse_segment(old, &old_segment);
+    if (!old_segment || !gst_segment_is_equal(old_segment, segment))
+      gst_gl_base_audio_visualizer_render_queued(glav, pad, TRUE);
+    gst_clear_event(&old);
+    break;
+  }
+  case GST_EVENT_STREAM_START:
   case GST_EVENT_EOS:
     gst_gl_base_audio_visualizer_render_queued(glav, pad, TRUE);
     break;
