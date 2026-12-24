@@ -298,6 +298,11 @@ static gboolean gst_gl_base_audio_visualizer_setup(GstAudioVisualizer *gstav) {
   GstGLBaseAudioVisualizerClass *glav_class =
       GST_GL_BASE_AUDIO_VISUALIZER_GET_CLASS(gstav);
 
+  if (gstav->req_spf == 0) {
+    GST_ERROR_OBJECT(glav, "The frame rate is higher than the sample rate");
+    return FALSE;
+  }
+
   // cascade setup to the derived plugin after gl initialization has been
   // completed
   return glav_class->setup(glav);
