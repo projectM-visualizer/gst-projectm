@@ -171,6 +171,11 @@ static void gst_gl_base_audio_visualizer_init(GstGLBaseAudioVisualizer *glav) {
   g_rec_mutex_init(&glav->priv->context_lock);
 
   glav->priv->adapter = gst_adapter_new();
+
+  /* The default fades the previous frame on the CPU, only for it to be
+   * overwritten */
+  gst_util_set_object_arg(G_OBJECT(glav), "shader", "none");
+
   GstPad *sinkpad = gst_element_get_static_pad(GST_ELEMENT(glav), "sink");
   glav->priv->parent_chain = GST_PAD_CHAINFUNC(sinkpad);
   gst_pad_set_chain_function(
