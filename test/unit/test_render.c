@@ -1,0 +1,189 @@
+/* Tests that run the element in a pipeline and look at the frames it renders.
+ *
+ * fixtures/solid-red.milk covers 75% of the frame in red, which projectM's
+ * built-in idle preset never comes close to. */
+
+#include <gst/check/gstcheck.h>
+#include <gst/video/video.h>
+
+#define WIDTH 64
+#define HEIGHT 48
+#define RED_PRESET FIXTURES_DIR "/solid-red.milk"
+
+#define SOURCE "audiotestsrc wave=silence num-buffers=30 ! audioconvert ! "
+#define SINK                                                                   \
+  " ! video/x-raw,format=ABGR,width=64,height=48,framerate=30/1 ! "            \
+  "fakesink sync=false signal-handoffs=true name="
+
+typedef struct {
+  guint frames;
+  gdouble red; /* share of red pixels in the last frame */
+  GstClockTime last_pts;
+} Output;
+
+static void on_frame(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                     gpointer data) {
+  Output *out = data;
+  GstVideoInfo info;
+  GstVideoFrame frame;
+  GstCaps *caps = gst_pad_get_current_caps(pad);
+  guint red = 0;
+
+  fail_unless(gst_video_info_from_caps(&info, caps));
+  gst_caps_unref(caps);
+  fail_unless_equals_int(GST_VIDEO_INFO_WIDTH(&info), WIDTH);
+  fail_unless_equals_int(GST_VIDEO_INFO_HEIGHT(&info), HEIGHT);
+
+  fail_unless(GST_BUFFER_PTS_IS_VALID(buffer));
+  if (out->frames > 0)
+    fail_unless(GST_BUFFER_PTS(buffer) > out->last_pts,
+                "timestamps don't increase");
+  out->last_pts = GST_BUFFER_PTS(buffer);
+
+  fail_unless(gst_video_frame_map(&frame, &info, buffer, GST_MAP_READ));
+  for (gint y = 0; y < HEIGHT; y++) {
+    const guint8 *p = (const guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&frame, 0) +
+                      y * GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
+    for (gint x = 0; x < WIDTH; x++, p += 4)
+      red += p[3] > 200 && p[2] < 50 && p[1] < 50;
+  }
+  gst_video_frame_unmap(&frame);
+
+  out->red = (gdouble)red / (WIDTH * HEIGHT);
+  out->frames++;
+}
+
+static GstElement *create_pipeline(const gchar *description) {
+  GError *error = NULL;
+  GstElement *pipeline = gst_parse_launch(description, &error);
+
+  fail_unless(error == NULL, "%s", error ? error->message : "");
+  return pipeline;
+}
+
+static void connect_output(GstElement *pipeline, const gchar *sink_name,
+                           Output *out) {
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), sink_name);
+
+  memset(out, 0, sizeof(*out));
+  g_signal_connect(sink, "handoff", G_CALLBACK(on_frame), out);
+  gst_object_unref(sink);
+}
+
+static void play_until_eos(GstElement *pipeline) {
+  GstBus *bus = gst_element_get_bus(pipeline);
+  GstMessage *msg;
+
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  msg = gst_bus_timed_pop_filtered(bus, 30 * GST_SECOND,
+                                   GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+  fail_unless(msg != NULL, "pipeline did not finish");
+  if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+    GError *error;
+    gchar *debug;
+    gst_message_parse_error(msg, &error, &debug);
+    fail("pipeline error: %s (%s)", error->message, debug);
+  }
+  gst_message_unref(msg);
+  gst_object_unref(bus);
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+}
+
+static Output render(const gchar *properties) {
+  gchar *description =
+      g_strdup_printf(SOURCE "projectm %s" SINK "out", properties);
+  GstElement *pipeline = create_pipeline(description);
+  Output out;
+
+  connect_output(pipeline, "out", &out);
+  play_until_eos(pipeline);
+  gst_object_unref(pipeline);
+  g_free(description);
+
+  fail_unless(out.frames > 0, "no frames rendered");
+  return out;
+}
+
+GST_START_TEST(test_idle_preset) { fail_unless(render("").red < 0.1); }
+GST_END_TEST;
+
+static const gchar *red_properties[] = {
+    "preset=" RED_PRESET,
+    "preset=" RED_PRESET " enable-playlist=false",
+    "preset=" RED_PRESET " preset-locked=true",
+    "preset=" FIXTURES_DIR,
+    "preset=" FIXTURES_DIR " preset-locked=true",
+    "preset=" FIXTURES_DIR " preset-duration=10",
+    "preset=" FIXTURES_DIR " shuffle-presets=false",
+};
+
+GST_START_TEST(test_preset_is_loaded) {
+  /* Shuffling used to miss the preset in some runs only */
+  for (gint i = 0; i < 3; i++) {
+    gdouble red = render(red_properties[__i__]).red;
+    fail_unless(red > 0.5, "%s: only %.0f%% red", red_properties[__i__],
+                red * 100);
+  }
+}
+GST_END_TEST;
+
+/* Not supported, but must not crash */
+GST_START_TEST(test_directory_without_playlist) {
+  fail_unless(render("preset=" FIXTURES_DIR " enable-playlist=false").red <
+              0.1);
+}
+GST_END_TEST;
+
+GST_START_TEST(test_missing_preset) {
+  render("preset=" FIXTURES_DIR "/does-not-exist");
+}
+GST_END_TEST;
+
+GST_START_TEST(test_two_elements) {
+  GstElement *pipeline =
+      create_pipeline(SOURCE "projectm preset=" RED_PRESET SINK "a " SOURCE
+                             "projectm preset=" RED_PRESET SINK "b");
+  Output a, b;
+
+  connect_output(pipeline, "a", &a);
+  connect_output(pipeline, "b", &b);
+  play_until_eos(pipeline);
+  gst_object_unref(pipeline);
+
+  fail_unless(a.frames > 0 && b.frames > 0);
+  fail_unless(a.red > 0.5 && b.red > 0.5);
+}
+GST_END_TEST;
+
+GST_START_TEST(test_restart) {
+  GstElement *pipeline =
+      create_pipeline(SOURCE "projectm preset=" RED_PRESET SINK "out");
+  Output out;
+
+  connect_output(pipeline, "out", &out);
+  for (gint i = 0; i < 2; i++) {
+    memset(&out, 0, sizeof(out));
+    play_until_eos(pipeline);
+    fail_unless(out.frames > 0, "no frames in run %d", i + 1);
+    fail_unless(out.red > 0.5, "preset not shown in run %d", i + 1);
+  }
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
+static Suite *render_suite(void) {
+  Suite *s = suite_create("render");
+  TCase *tc = tcase_create("general");
+
+  suite_add_tcase(s, tc);
+  tcase_add_test(tc, test_idle_preset);
+  tcase_add_loop_test(tc, test_preset_is_loaded, 0,
+                      G_N_ELEMENTS(red_properties));
+  tcase_add_test(tc, test_directory_without_playlist);
+  tcase_add_test(tc, test_missing_preset);
+  tcase_add_test(tc, test_two_elements);
+  tcase_add_test(tc, test_restart);
+  return s;
+}
+
+GST_CHECK_MAIN(render);
