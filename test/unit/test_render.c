@@ -171,6 +171,51 @@ GST_START_TEST(test_restart) {
 }
 GST_END_TEST;
 
+static void change_size(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                        gpointer data) {
+  GstElement *filter = data;
+  GstCaps *caps = gst_pad_get_current_caps(pad);
+  GstVideoInfo info;
+  GstVideoFrame frame;
+  guint red = 0;
+
+  fail_unless(gst_video_info_from_caps(&info, caps));
+  gst_caps_unref(caps);
+  fail_unless(gst_video_frame_map(&frame, &info, buffer, GST_MAP_READ));
+  for (gint y = 0; y < info.height; y++) {
+    const guint8 *p = (const guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&frame, 0) +
+                      y * GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
+    for (gint x = 0; x < info.width; x++, p += 4)
+      red += p[3] > 200 && p[2] < 50 && p[1] < 50;
+  }
+  gst_video_frame_unmap(&frame);
+  fail_unless(red > info.width * info.height / 2, "%dx%d: only %u px red",
+              info.width, info.height, red);
+
+  /* Alternate between a larger and a smaller size */
+  caps =
+      gst_caps_from_string(info.width == 64 ? "video/x-raw,width=320,height=240"
+                                            : "video/x-raw,width=64,height=48");
+  g_object_set(filter, "caps", caps, NULL);
+  gst_caps_unref(caps);
+}
+
+GST_START_TEST(test_resize) {
+  GstElement *pipeline = create_pipeline(
+      SOURCE "projectm preset=" RED_PRESET
+             " ! capsfilter name=filter caps=video/x-raw,width=64,height=48 ! "
+             "fakesink name=out sync=false signal-handoffs=true");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstElement *filter = gst_bin_get_by_name(GST_BIN(pipeline), "filter");
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(change_size), filter);
+  play_until_eos(pipeline);
+  gst_object_unref(filter);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
 static const struct {
   gint fps_n, fps_d;
   gint buffer_samples;
@@ -261,6 +306,7 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_missing_preset);
   tcase_add_test(tc, test_two_elements);
   tcase_add_test(tc, test_restart);
+  tcase_add_test(tc, test_resize);
   tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
   tcase_add_test(tc, test_frame_rate_above_sample_rate);
   return s;
