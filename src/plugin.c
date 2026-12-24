@@ -454,7 +454,7 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
     return FALSE;
   }
   projectm_opengl_render_frame_fbo(plugin->priv->handle, plugin->priv->fbo[0]);
-  gl_error_handler(glav->context, plugin);
+  result = gl_error_handler(glav->context, plugin);
 
   // OpenGL returns the bottom row first, GStreamer expects the top row
   glFunctions->BindFramebuffer(GL_READ_FRAMEBUFFER, plugin->priv->fbo[0]);
@@ -628,7 +628,7 @@ static void gst_projectm_class_init(GstProjectMClass *klass) {
 
   gobject_class->finalize = gst_projectm_finalize;
 
-  scope_class->supported_gl_api = GST_GL_API_OPENGL3 | GST_GL_API_GLES2;
+  scope_class->supported_gl_api = GST_GL_API_OPENGL3;
   scope_class->gl_start = GST_DEBUG_FUNCPTR(gst_projectm_gl_start);
   scope_class->gl_stop = GST_DEBUG_FUNCPTR(gst_projectm_gl_stop);
   scope_class->gl_render = GST_DEBUG_FUNCPTR(gst_projectm_render);
