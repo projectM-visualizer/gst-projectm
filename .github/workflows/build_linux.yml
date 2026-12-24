@@ -96,6 +96,11 @@ jobs:
           GST_PLUGIN_PATH="${{ github.workspace }}/cmake-build" gst-inspect-1.0 projectm
         if: steps.build.outputs.return-code == 0
 
+      - name: Test Preset Loading
+        run: |
+          sudo apt-get install -y xvfb libgl1-mesa-dri gstreamer1.0-plugins-good
+          xvfb-run -a test/check-preset-load.sh "${{ github.workspace }}/cmake-build"
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:

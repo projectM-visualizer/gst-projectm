@@ -1,0 +1,18 @@
+[preset00]
+// Clears every frame and draws a thick red inner border with no waveform.
+// Used by test/check-preset-load.sh to tell this preset apart from projectM's
+// built-in idle preset.
+fDecay=0
+zoom=1
+rot=0
+warp=0
+nWaveMode=0
+fWaveAlpha=0
+wave_a=0
+ob_size=0
+ob_a=0
+ib_size=0.5
+ib_r=1
+ib_g=0
+ib_b=0
+ib_a=1

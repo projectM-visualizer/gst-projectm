@@ -71,12 +71,28 @@ projectm_handle projectm_init(GstProjectM *plugin) {
       plugin->aspect_correction, plugin->easter_egg, plugin->preset_locked,
       plugin->enable_playlist, plugin->shuffle_presets);
 
-  // Load preset file if path is provided
+  // Load presets if a path is provided. With the playlist enabled the path can
+  // be a directory (searched recursively) or a single preset file; without it,
+  // only a single preset file can be loaded.
   if (plugin->preset_path != NULL) {
-    int added_count =
-        projectm_playlist_add_path(playlist, plugin->preset_path, true, false);
-    GST_INFO("Loaded preset path: %s, presets found: %d", plugin->preset_path,
-             added_count);
+    if (playlist != NULL) {
+      // add_path only scans directories, so single files are added directly
+      int added_count = g_file_test(plugin->preset_path, G_FILE_TEST_IS_REGULAR)
+                            ? projectm_playlist_add_preset(
+                                  playlist, plugin->preset_path, false)
+                            : projectm_playlist_add_path(
+                                  playlist, plugin->preset_path, true, false);
+      GST_INFO("Loaded preset path: %s, presets found: %d", plugin->preset_path,
+               added_count);
+    } else if (g_file_test(plugin->preset_path, G_FILE_TEST_IS_REGULAR)) {
+      projectm_load_preset_file(handle, plugin->preset_path, false);
+      GST_INFO("Loaded preset file: %s", plugin->preset_path);
+    } else {
+      GST_WARNING_OBJECT(plugin,
+                         "preset=%s is not a file. Loading a preset directory "
+                         "requires enable-playlist=true.",
+                         plugin->preset_path);
+    }
   }
 
   // Set texture search path if directory path is provided
@@ -95,13 +111,23 @@ projectm_handle projectm_init(GstProjectM *plugin) {
   // Set preset duration, or set to in infinite duration if zero
   if (plugin->preset_duration > 0.0) {
     projectm_set_preset_duration(handle, plugin->preset_duration);
-
-    // kick off the first preset
-    if (projectm_playlist_size(playlist) > 1 && !plugin->preset_locked) {
-      projectm_playlist_play_next(playlist, true);
-    }
   } else {
     projectm_set_preset_duration(handle, 999999.0);
+  }
+
+  // Kick off the first preset. projectM only switches away from its idle
+  // preset when a preset ends, so without this an infinite duration (the
+  // default) or a single-preset playlist would never show the given presets.
+  //
+  // The index is picked here rather than with projectm_playlist_play_next()
+  // because released projectM versions (up to 4.1.6) pick shuffle indices from
+  // [0, size] inclusive, and an out-of-range pick silently loads nothing.
+  guint playlist_size = playlist != NULL ? projectm_playlist_size(playlist) : 0;
+  if (playlist_size > 0) {
+    guint first = plugin->shuffle_presets
+                      ? (guint)g_random_int_range(0, (gint32)playlist_size)
+                      : 0;
+    projectm_playlist_set_position(playlist, first, true);
   }
 
   projectm_set_mesh_size(handle, plugin->mesh_width, plugin->mesh_height);
