@@ -143,6 +143,36 @@ GST_START_TEST(test_composite_shader) {
 }
 GST_END_TEST;
 
+static void grab_frame(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                       gpointer data);
+
+GST_START_TEST(test_orientation) {
+  GstElement *pipeline =
+      create_pipeline(SOURCE "projectm preset=" FIXTURES_DIR
+                             "/../presets/top-red.milk" SINK "out");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstBuffer *last = NULL;
+  GstMapInfo map;
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(grab_frame), &last);
+  play_until_eos(pipeline);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+
+  fail_unless(last != NULL, "no frames rendered");
+  gst_buffer_map(last, &map, GST_MAP_READ);
+  for (gint y = 0; y < HEIGHT; y++) {
+    const guint8 red = map.data[(y * WIDTH + WIDTH / 2) * 4 + 3];
+    if (y < HEIGHT / 4 - 1)
+      fail_unless(red > 200, "row %d from the top is not red", y);
+    else if (y > HEIGHT / 4 + 1)
+      fail_unless(red < 50, "row %d from the top is red", y);
+  }
+  gst_buffer_unmap(last, &map);
+  gst_buffer_unref(last);
+}
+GST_END_TEST;
+
 /* Not supported, but must not crash */
 GST_START_TEST(test_directory_without_playlist) {
   fail_unless(render("preset=" FIXTURES_DIR " enable-playlist=false").red <
@@ -443,6 +473,13 @@ GST_START_TEST(test_frame_rate_above_sample_rate) {
 }
 GST_END_TEST;
 
+/* Too large for a texture. Must not hang or bring down the process. */
+GST_START_TEST(test_failed_render) {
+  expect_error(SOURCE "projectm ! video/x-raw,width=40000,height=16,"
+                      "framerate=30/1 ! fakesink");
+}
+GST_END_TEST;
+
 static Suite *render_suite(void) {
   Suite *s = suite_create("render");
   TCase *tc = tcase_create("general");
@@ -452,6 +489,7 @@ static Suite *render_suite(void) {
   tcase_add_loop_test(tc, test_preset_is_loaded, 0,
                       G_N_ELEMENTS(red_properties));
   tcase_add_test(tc, test_composite_shader);
+  tcase_add_test(tc, test_orientation);
   tcase_add_test(tc, test_directory_without_playlist);
   tcase_add_test(tc, test_missing_preset);
   tcase_add_test(tc, test_two_elements);
@@ -463,6 +501,7 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_nan_samples);
   tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
   tcase_add_test(tc, test_frame_rate_above_sample_rate);
+  tcase_add_test(tc, test_failed_render);
   return s;
 }
 

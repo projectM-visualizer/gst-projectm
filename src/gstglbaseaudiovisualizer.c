@@ -384,6 +384,10 @@ gst_gl_base_audio_visualizer_render_queued(GstGLBaseAudioVisualizer *glav,
     glav->priv->frame_index++;
 
     ret = glav->priv->parent_chain(pad, GST_OBJECT(glav), buffer);
+    if (!glav->priv->gl_result) {
+      glav->priv->gl_result = TRUE;
+      ret = GST_FLOW_ERROR;
+    }
   }
 
   return ret;
@@ -488,7 +492,9 @@ static gboolean gst_gl_base_audio_visualizer_render(GstAudioVisualizer *bscope,
                       (("A GL error occurred")));
   }
 
-  return glav->priv->gl_result;
+  // GstAudioVisualizer keeps a lock forever if this fails. render_queued
+  // checks gl_result instead.
+  return TRUE;
 }
 
 static void gst_gl_base_audio_visualizer_start(GstGLBaseAudioVisualizer *glav) {

@@ -1,0 +1,14 @@
+MILKDROP_PRESET_VERSION=201
+PSVERSION=2
+PSVERSION_WARP=0
+PSVERSION_COMP=2
+[preset00]
+// Fills the top quarter of the frame with red, to check that it isn't upside
+// down. Used by test/unit/test_render.c.
+fDecay=0
+warp=0
+fWaveAlpha=0
+comp_1=`shader_body
+comp_2=`{
+comp_3=`ret = (uv.y < 0.25) ? float3(1, 0, 0) : float3(0, 0, 0);
+comp_4=`}

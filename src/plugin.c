@@ -35,8 +35,8 @@ struct _GstProjectMPrivate {
 
   // Offscreen render target. Headless GL contexts (EGL surfaceless) have no
   // default framebuffer to draw to.
-  GLuint fbo;
-  GLuint fbo_texture;
+  GLuint fbo[2]; // what projectM renders, and the same upside down
+  GLuint fbo_texture[2];
   size_t fbo_width;
   size_t fbo_height;
 };
@@ -222,34 +222,45 @@ static void gst_projectm_finalize(GObject *object) {
 }
 
 static void delete_fbo(GstProjectM *plugin, const GstGLFuncs *gl) {
-  if (plugin->priv->fbo) {
-    gl->DeleteFramebuffers(1, &plugin->priv->fbo);
-    gl->DeleteTextures(1, &plugin->priv->fbo_texture);
-    plugin->priv->fbo = 0;
-    plugin->priv->fbo_texture = 0;
+  if (plugin->priv->fbo[0]) {
+    gl->DeleteFramebuffers(2, plugin->priv->fbo);
+    gl->DeleteTextures(2, plugin->priv->fbo_texture);
+    plugin->priv->fbo[0] = 0;
   }
 }
 
 static gboolean ensure_fbo(GstProjectM *plugin, const GstGLFuncs *gl,
                            size_t width, size_t height) {
-  if (plugin->priv->fbo && plugin->priv->fbo_width == width &&
+  GLint max_size = 0;
+  gboolean complete = TRUE;
+
+  if (plugin->priv->fbo[0] && plugin->priv->fbo_width == width &&
       plugin->priv->fbo_height == height) {
     return TRUE;
   }
   delete_fbo(plugin, gl);
 
-  gl->GenTextures(1, &plugin->priv->fbo_texture);
-  gl->BindTexture(GL_TEXTURE_2D, plugin->priv->fbo_texture);
-  // No alpha channel, projectM leaves random values in it
-  gl->TexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB,
-                 GL_UNSIGNED_BYTE, NULL);
-  gl->BindTexture(GL_TEXTURE_2D, 0);
+  gl->GetIntegerv(GL_MAX_TEXTURE_SIZE, &max_size);
+  if (MAX(width, height) > (size_t)max_size) {
+    GST_ERROR_OBJECT(plugin, "Frames can't be larger than %d pixels", max_size);
+    return FALSE;
+  }
 
-  gl->GenFramebuffers(1, &plugin->priv->fbo);
-  gl->BindFramebuffer(GL_FRAMEBUFFER, plugin->priv->fbo);
-  gl->FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                           plugin->priv->fbo_texture, 0);
-  if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+  gl->GenTextures(2, plugin->priv->fbo_texture);
+  gl->GenFramebuffers(2, plugin->priv->fbo);
+  for (gint i = 0; i < 2; i++) {
+    gl->BindTexture(GL_TEXTURE_2D, plugin->priv->fbo_texture[i]);
+    // No alpha channel, projectM leaves random values in it
+    gl->TexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB,
+                   GL_UNSIGNED_BYTE, NULL);
+    gl->BindTexture(GL_TEXTURE_2D, 0);
+    gl->BindFramebuffer(GL_FRAMEBUFFER, plugin->priv->fbo[i]);
+    gl->FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                             GL_TEXTURE_2D, plugin->priv->fbo_texture[i], 0);
+    complete &=
+        gl->CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+  }
+  if (!complete) {
     GST_ERROR_OBJECT(plugin, "Offscreen framebuffer is incomplete");
     delete_fbo(plugin, gl);
     return FALSE;
@@ -442,11 +453,15 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
     gst_buffer_unmap(audio, &audioMap);
     return FALSE;
   }
-  projectm_opengl_render_frame_fbo(plugin->priv->handle, plugin->priv->fbo);
+  projectm_opengl_render_frame_fbo(plugin->priv->handle, plugin->priv->fbo[0]);
   gl_error_handler(glav->context, plugin);
 
-  // projectM leaves one of its own framebuffers bound for reading
-  glFunctions->BindFramebuffer(GL_FRAMEBUFFER, plugin->priv->fbo);
+  // OpenGL returns the bottom row first, GStreamer expects the top row
+  glFunctions->BindFramebuffer(GL_READ_FRAMEBUFFER, plugin->priv->fbo[0]);
+  glFunctions->BindFramebuffer(GL_DRAW_FRAMEBUFFER, plugin->priv->fbo[1]);
+  glFunctions->BlitFramebuffer(0, 0, width, height, 0, height, width, 0,
+                               GL_COLOR_BUFFER_BIT, GL_NEAREST);
+  glFunctions->BindFramebuffer(GL_READ_FRAMEBUFFER, plugin->priv->fbo[1]);
   glFunctions->ReadPixels(0, 0, width, height, plugin->priv->gl_format,
                           GL_UNSIGNED_INT_8_8_8_8,
                           (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(video, 0));
