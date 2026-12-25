@@ -212,6 +212,18 @@ gst-launch-1.0 -e \
 
 You may need to adjust some elements which may or may not be present in your GStreamer installation, such as x264enc, avenc_aac, etc.
 
+With an NVIDIA GPU, frames can go straight from OpenGL to the encoder, without a copy in system memory:
+
+```shell
+gst-launch-1.0 -e \
+  filesrc location=input.mp3 ! decodebin ! audioconvert ! audioresample ! \
+    projectm preset=/usr/local/share/projectM/presets preset-duration=6 ! \
+    "video/x-raw(memory:GLMemory),format=NV12,width=3840,height=2160,framerate=60/1" ! \
+    nvh264enc ! h264parse ! mp4mux ! filesink location=output.mp4
+```
+
+Use NV12 for `nvh264enc`. It encodes RGBA with the wrong colors.
+
 Available options:
 
 ```shell

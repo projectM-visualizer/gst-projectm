@@ -39,6 +39,9 @@ struct _GstProjectMPrivate {
   GLuint fbo_texture[2];
   size_t fbo_width;
   size_t fbo_height;
+  GLuint nv12_program[2]; // brightness and color
+  GLuint nv12_vao;
+  void(GSTGLAPI *bind_sampler)(GLuint unit, GLuint sampler);
 };
 
 G_DEFINE_TYPE_WITH_CODE(GstProjectM, gst_projectm,
@@ -229,6 +232,167 @@ static void delete_fbo(GstProjectM *plugin, const GstGLFuncs *gl) {
   }
 }
 
+// Converts what projectM rendered, which is upside down, to NV12
+static const char *nv12_vertex_shader =
+    "#version 330 core\n"
+    "void main() {\n"
+    "  gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0,\n"
+    "                     gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0);\n"
+    "}\n";
+static const char *nv12_fragment_shader[2] = {
+    "#version 330 core\n"
+    "uniform sampler2D image;\n"
+    "uniform vec3 weights;\n"
+    "uniform vec4 range;\n"
+    "out float luma;\n"
+    "void main() {\n"
+    "  ivec2 pos = ivec2(gl_FragCoord.xy);\n"
+    "  pos.y = textureSize(image, 0).y - 1 - pos.y;\n"
+    "  luma = range.x + range.y * dot(texelFetch(image, pos, 0).rgb, "
+    "weights);\n"
+    "}\n",
+    // A color sample covers two by two pixels. It either belongs to the middle
+    // of them, or in one or both directions to the first one.
+    "#version 330 core\n"
+    "uniform sampler2D image;\n"
+    "uniform vec3 weights;\n"
+    "uniform vec4 range;\n"
+    "uniform vec3 across;\n"
+    "uniform vec3 down;\n"
+    "out vec2 chroma;\n"
+    "void main() {\n"
+    "  ivec2 size = textureSize(image, 0);\n"
+    "  vec3 rgb = vec3(0.0);\n"
+    "  for (int y = -1; y <= 1; y++) {\n"
+    "    for (int x = -1; x <= 1; x++) {\n"
+    "      ivec2 pos = 2 * ivec2(gl_FragCoord.xy) + ivec2(x, y);\n"
+    "      pos = clamp(pos, ivec2(0), size - 1);\n"
+    "      pos.y = size.y - 1 - pos.y;\n"
+    "      rgb += across[x + 1] * down[y + 1] * texelFetch(image, pos, "
+    "0).rgb;\n"
+    "    }\n"
+    "  }\n"
+    "  chroma = range.z + range.w * 0.5 * (rgb.br - dot(rgb, weights)) /\n"
+    "                         (1.0 - weights.br);\n"
+    "}\n"};
+
+static GLuint compile_shader(GstProjectM *plugin, const GstGLFuncs *gl,
+                             GLenum type, const char *source) {
+  GLuint shader = gl->CreateShader(type);
+  GLint ok = 0;
+  gl->ShaderSource(shader, 1, &source, NULL);
+  gl->CompileShader(shader);
+  gl->GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+  if (!ok) {
+    gchar log[1024] = "";
+    gl->GetShaderInfoLog(shader, sizeof(log), NULL, log);
+    GST_ERROR_OBJECT(plugin, "Can't compile the NV12 shader: %s", log);
+  }
+  return shader;
+}
+
+static gboolean ensure_nv12(GstProjectM *plugin, const GstGLFuncs *gl) {
+  if (plugin->priv->nv12_vao)
+    return TRUE;
+  gboolean linked = TRUE;
+  for (gint i = 0; i < 2; i++) {
+    GLuint program = gl->CreateProgram();
+    GLuint vertex =
+        compile_shader(plugin, gl, GL_VERTEX_SHADER, nv12_vertex_shader);
+    GLuint fragment =
+        compile_shader(plugin, gl, GL_FRAGMENT_SHADER, nv12_fragment_shader[i]);
+    GLint ok = 0;
+    gl->AttachShader(program, vertex);
+    gl->AttachShader(program, fragment);
+    gl->LinkProgram(program);
+    gl->GetProgramiv(program, GL_LINK_STATUS, &ok);
+    linked &= ok != 0;
+    gl->DeleteShader(vertex);
+    gl->DeleteShader(fragment);
+    plugin->priv->nv12_program[i] = program;
+  }
+  gl->GenVertexArrays(1, &plugin->priv->nv12_vao);
+  plugin->priv->bind_sampler = gst_gl_context_get_proc_address(
+      GST_GL_BASE_AUDIO_VISUALIZER(plugin)->context, "glBindSampler");
+  linked &= plugin->priv->bind_sampler != NULL;
+  return linked;
+}
+
+// How much the pixel before, the first and the second one count
+static void set_chroma_site(const GstGLFuncs *gl, GLint location,
+                            gboolean cosited) {
+  if (cosited)
+    gl->Uniform3f(location, 0.25, 0.5, 0.25);
+  else
+    gl->Uniform3f(location, 0, 0.5, 0.5);
+}
+
+// Draws what projectM rendered into the two textures of an NV12 frame
+static void draw_nv12(GstProjectM *plugin, const GstGLFuncs *gl,
+                      GstVideoFrame *video) {
+  // projectM expects to find the state as it left it
+  static const GLenum caps[] = {GL_BLEND, GL_DEPTH_TEST, GL_CULL_FACE,
+                                GL_SCISSOR_TEST};
+  GLboolean enabled[G_N_ELEMENTS(caps)];
+  GLint viewport[4], unit, texture, sampler, vao, program;
+  const GstVideoInfo *info = &video->info;
+  gdouble red = 0.2126, blue = 0.0722;
+  gint offset[GST_VIDEO_MAX_COMPONENTS], scale[GST_VIDEO_MAX_COMPONENTS];
+
+  gst_video_color_matrix_get_Kr_Kb(info->colorimetry.matrix, &red, &blue);
+  gst_video_color_range_offsets(info->colorimetry.range, info->finfo, offset,
+                                scale);
+
+  for (guint i = 0; i < G_N_ELEMENTS(caps); i++) {
+    enabled[i] = gl->IsEnabled(caps[i]);
+    gl->Disable(caps[i]);
+  }
+  gl->GetIntegerv(GL_VIEWPORT, viewport);
+  gl->GetIntegerv(GL_CURRENT_PROGRAM, &program);
+  gl->GetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+  gl->GetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+  gl->ActiveTexture(GL_TEXTURE0);
+  gl->GetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+  gl->GetIntegerv(GL_SAMPLER_BINDING, &sampler);
+
+  gl->BindTexture(GL_TEXTURE_2D, plugin->priv->fbo_texture[0]);
+  // A sampler would override the filter of the texture
+  plugin->priv->bind_sampler(0, 0);
+  gl->BindVertexArray(plugin->priv->nv12_vao);
+  gl->BindFramebuffer(GL_FRAMEBUFFER, plugin->priv->fbo[1]);
+  for (gint i = 0; i < 2; i++) {
+    gl->FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                             GL_TEXTURE_2D,
+                             *(guint *)GST_VIDEO_FRAME_PLANE_DATA(video, i), 0);
+    gl->Viewport(0, 0, GST_VIDEO_FRAME_COMP_WIDTH(video, i),
+                 GST_VIDEO_FRAME_COMP_HEIGHT(video, i));
+    const GLuint nv12 = plugin->priv->nv12_program[i];
+    gl->UseProgram(nv12);
+    gl->Uniform3f(gl->GetUniformLocation(nv12, "weights"), red, 1 - red - blue,
+                  blue);
+    gl->Uniform4f(gl->GetUniformLocation(nv12, "range"), offset[0] / 255.0,
+                  scale[0] / 255.0, offset[1] / 255.0, scale[1] / 255.0);
+    if (i == 1) {
+      set_chroma_site(gl, gl->GetUniformLocation(nv12, "across"),
+                      info->chroma_site & GST_VIDEO_CHROMA_SITE_H_COSITED);
+      set_chroma_site(gl, gl->GetUniformLocation(nv12, "down"),
+                      info->chroma_site & GST_VIDEO_CHROMA_SITE_V_COSITED);
+    }
+    gl->DrawArrays(GL_TRIANGLES, 0, 3);
+  }
+
+  gl->UseProgram(program);
+  gl->BindVertexArray(vao);
+  plugin->priv->bind_sampler(0, sampler);
+  gl->BindTexture(GL_TEXTURE_2D, texture);
+  gl->ActiveTexture(unit);
+  gl->Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+  for (guint i = 0; i < G_N_ELEMENTS(caps); i++) {
+    if (enabled[i])
+      gl->Enable(caps[i]);
+  }
+}
+
 static gboolean ensure_fbo(GstProjectM *plugin, const GstGLFuncs *gl,
                            size_t width, size_t height) {
   GLint max_size = 0;
@@ -253,6 +417,7 @@ static gboolean ensure_fbo(GstProjectM *plugin, const GstGLFuncs *gl,
     // No alpha channel, projectM leaves random values in it
     gl->TexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB,
                    GL_UNSIGNED_BYTE, NULL);
+    gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     gl->BindTexture(GL_TEXTURE_2D, 0);
     gl->BindFramebuffer(GL_FRAMEBUFFER, plugin->priv->fbo[i]);
     gl->FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
@@ -272,7 +437,15 @@ static gboolean ensure_fbo(GstProjectM *plugin, const GstGLFuncs *gl,
 
 static void gst_projectm_gl_stop(GstGLBaseAudioVisualizer *src) {
   GstProjectM *plugin = GST_PROJECTM(src);
-  delete_fbo(plugin, src->context->gl_vtable);
+  const GstGLFuncs *gl = src->context->gl_vtable;
+
+  delete_fbo(plugin, gl);
+  if (plugin->priv->nv12_vao) {
+    gl->DeleteVertexArrays(1, &plugin->priv->nv12_vao);
+    gl->DeleteProgram(plugin->priv->nv12_program[0]);
+    gl->DeleteProgram(plugin->priv->nv12_program[1]);
+    plugin->priv->nv12_vao = 0;
+  }
   if (plugin->priv->handle) {
     GST_DEBUG_OBJECT(plugin, "Destroying ProjectM instance");
     // The playlist has callbacks registered with the instance
@@ -333,9 +506,9 @@ static gboolean gst_projectm_setup(GstGLBaseAudioVisualizer *glav) {
     plugin->priv->gl_format = GL_RGBA;
     break;
 
+  case GST_VIDEO_FORMAT_NV12:
   case GST_VIDEO_FORMAT_RGBA:
-    // GL_ABGR_EXT does not seem to be well-supported, does not work on Windows
-    plugin->priv->gl_format = GL_ABGR_EXT;
+    // Only in GL memory, nothing is copied
     break;
 
   default:
@@ -462,15 +635,31 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
   projectm_opengl_render_frame_fbo(plugin->priv->handle, plugin->priv->fbo[0]);
   result = gl_error_handler(glav->context, plugin);
 
+  const gboolean gl_memory = (video->map[0].flags & GST_MAP_GL) != 0;
+  if (gl_memory && GST_VIDEO_FRAME_FORMAT(video) == GST_VIDEO_FORMAT_NV12) {
+    gst_buffer_unmap(audio, &audioMap);
+    if (!ensure_nv12(plugin, glFunctions))
+      return FALSE;
+    draw_nv12(plugin, glFunctions, video);
+    return result;
+  }
+
   // OpenGL returns the bottom row first, GStreamer expects the top row
   glFunctions->BindFramebuffer(GL_READ_FRAMEBUFFER, plugin->priv->fbo[0]);
   glFunctions->BindFramebuffer(GL_DRAW_FRAMEBUFFER, plugin->priv->fbo[1]);
+  glFunctions->FramebufferTexture2D(
+      GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+      gl_memory ? *(guint *)GST_VIDEO_FRAME_PLANE_DATA(video, 0)
+                : plugin->priv->fbo_texture[1],
+      0);
   glFunctions->BlitFramebuffer(0, 0, width, height, 0, height, width, 0,
                                GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  glFunctions->BindFramebuffer(GL_READ_FRAMEBUFFER, plugin->priv->fbo[1]);
-  glFunctions->ReadPixels(0, 0, width, height, plugin->priv->gl_format,
-                          GL_UNSIGNED_INT_8_8_8_8,
-                          (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(video, 0));
+  if (!gl_memory) {
+    glFunctions->BindFramebuffer(GL_READ_FRAMEBUFFER, plugin->priv->fbo[1]);
+    glFunctions->ReadPixels(0, 0, width, height, plugin->priv->gl_format,
+                            GL_UNSIGNED_INT_8_8_8_8,
+                            (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(video, 0));
+  }
 
   gst_buffer_unmap(audio, &audioMap);
 
