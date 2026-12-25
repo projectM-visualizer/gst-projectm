@@ -382,6 +382,79 @@ GST_START_TEST(test_nan_samples) {
 }
 GST_END_TEST;
 
+static gboolean frame_is_red(GstBuffer *frame) {
+  GstMapInfo map;
+  gboolean red;
+
+  fail_unless(frame != NULL, "no frames rendered");
+  gst_buffer_map(frame, &map, GST_MAP_READ);
+  red = map.data[(HEIGHT / 2 * WIDTH + WIDTH / 8) * 4 + 3] > 128;
+  gst_buffer_unmap(frame, &map);
+  return red;
+}
+
+#define BASS_SOURCE "audiotestsrc freq=100 num-buffers=300 ! audioconvert ! "
+
+/* The beat detection depends on the time between frames */
+GST_START_TEST(test_beats_after_restart) {
+  GstElement *pipeline =
+      create_pipeline(BASS_SOURCE "projectm preset=" BASS_PRESET SINK "out");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstBuffer *last = NULL;
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(grab_frame), &last);
+  for (gint i = 0; i < 2; i++) {
+    play_until_eos(pipeline);
+    fail_unless(frame_is_red(last), "no reaction to bass in run %d", i + 1);
+    gst_clear_buffer(&last);
+  }
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
+GST_START_TEST(test_beats_after_seek_back) {
+  GstElement *pipeline =
+      create_pipeline(BASS_SOURCE "projectm preset=" BASS_PRESET SINK "out");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstBuffer *last = NULL;
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(grab_frame), &last);
+  gst_element_set_state(pipeline, GST_STATE_PAUSED);
+  gst_element_get_state(pipeline, NULL, NULL, GST_CLOCK_TIME_NONE);
+  fail_unless(gst_element_seek_simple(pipeline, GST_FORMAT_TIME,
+                                      GST_SEEK_FLAG_FLUSH, 5 * GST_SECOND));
+  gst_element_get_state(pipeline, NULL, NULL, GST_CLOCK_TIME_NONE);
+  fail_unless(gst_element_seek_simple(pipeline, GST_FORMAT_TIME,
+                                      GST_SEEK_FLAG_FLUSH, GST_SECOND));
+  play_until_eos(pipeline);
+  fail_unless(frame_is_red(last), "no reaction to bass");
+  gst_clear_buffer(&last);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
+/* Properties set while stopped apply to the next run */
+GST_START_TEST(test_change_preset_while_stopped) {
+  GstElement *pipeline = create_pipeline(
+      SOURCE "projectm name=visualizer preset=" WAVE_PRESET SINK "out");
+  GstElement *visualizer = gst_bin_get_by_name(GST_BIN(pipeline), "visualizer");
+  Output out;
+
+  connect_output(pipeline, "out", &out);
+  play_until_eos(pipeline);
+  fail_unless(out.red < 0.1);
+
+  g_object_set(visualizer, "preset", RED_PRESET, NULL);
+  memset(&out, 0, sizeof(out));
+  play_until_eos(pipeline);
+  fail_unless(out.red > 0.5, "still shows the old preset");
+  gst_object_unref(visualizer);
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
 static void change_size(GstElement *sink, GstBuffer *buffer, GstPad *pad,
                         gpointer data) {
   GstElement *filter = data;
@@ -532,6 +605,9 @@ static Suite *render_suite(void) {
                       G_N_ELEMENTS(audio_formats));
   tcase_add_test(tc, test_audio_format_change);
   tcase_add_test(tc, test_nan_samples);
+  tcase_add_test(tc, test_beats_after_restart);
+  tcase_add_test(tc, test_beats_after_seek_back);
+  tcase_add_test(tc, test_change_preset_while_stopped);
   tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
   tcase_add_test(tc, test_frame_rate_above_sample_rate);
   tcase_add_test(tc, test_failed_render);
