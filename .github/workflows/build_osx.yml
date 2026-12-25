@@ -14,79 +14,57 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build-projectm:
-    name: Build ProjectM
+  # One job, because every job may have to wait a long time for a Mac
+  build:
+    name: Build GST Plugin ProjectM
     runs-on: macos-latest
-    
+
     steps:
       - name: Checkout ProjectM
         uses: actions/checkout@v4
         with:
           repository: 'projectM-visualizer/projectm'
           submodules: 'recursive'
-          fetch-depth: 0
+          path: projectm
 
       - name: Get ProjectM Git Hash
         id: git-hash
-        run: echo "hash=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
-        
-      - name: Cache Install
+        run: echo "hash=$(git -C projectm rev-parse HEAD)" >> $GITHUB_OUTPUT
+
+      - name: Checkout Plugin
+        uses: actions/checkout@v4
+        with:
+          submodules: 'recursive'
+          path: plugin
+
+      - name: Install Packages
+        run: ./setup.sh --auto
+        working-directory: plugin
+
+      - name: Cache ProjectM
         id: cache-install
         uses: actions/cache@v4
         with:
-          path: |
-            ${{ github.workspace }}/install
-          key: install-${{ runner.os }}-projectm-${{ steps.git-hash.outputs.hash }}
+          path: ${{ github.workspace }}/install
+          key: install-${{ runner.os }}-release-projectm-${{ steps.git-hash.outputs.hash }}
 
-      - name: Install Packages
+      - name: Build ProjectM
         run: |
-          brew update
-          brew install ninja sdl2    
+          cmake -G Ninja -S projectm -B projectm-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/install" -DCMAKE_VERBOSE_MAKEFILE=YES -DBUILD_SHARED_LIBS=ON -DENABLE_PLAYLIST=ON
+          cmake --build projectm-build --parallel
+          cmake --install projectm-build
         if: steps.cache-install.outputs.cache-hit != 'true'
 
-      - name: Configure Build
-        run: cmake -G "Ninja" -S "${{ github.workspace }}" -B "${{ github.workspace }}/cmake-build" -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/install" -DCMAKE_VERBOSE_MAKEFILE=YES -DBUILD_SHARED_LIBS=ON -DENABLE_PLAYLIST=ON
-        if: steps.cache-install.outputs.cache-hit != 'true'
-      
-      - name: Build Release
-        run: cmake --build "${{ github.workspace }}/cmake-build" --config "Release" --parallel
-        if: steps.cache-install.outputs.cache-hit != 'true'
-
-      - name: Install
-        run: |
-          cmake --build "${{ github.workspace }}/cmake-build" --config "Release" --target install
-        if: steps.cache-install.outputs.cache-hit != 'true'
-
-      - name: Upload Artifact
+      - name: Upload ProjectM
         uses: actions/upload-artifact@v4
         with:
-            name: projectm-osx-shared-latest
-            path: install/*
-
-  build-plugin:
-    name: Build GST Plugin ProjectM
-    needs: build-projectm
-    runs-on: macos-latest
-
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: 'recursive'
-
-      - name: Download Artifact
-        uses: actions/download-artifact@v4
-        with:
           name: projectm-osx-shared-latest
-          path: artifacts
+          path: install/*
 
-      - name: Install Packages
-        run: |
-          ./setup.sh --auto
-        
       - name: Configure Build
-        run: cmake -G "Ninja" -S "${{ github.workspace }}" -B "${{ github.workspace }}/cmake-build" -DCMAKE_VERBOSE_MAKEFILE=YES -DprojectM4_DIR="artifacts/lib/cmake/projectM4" -DBUILD_TESTING=ON -DTEST_RENDERING=OFF
+        run: cmake -G "Ninja" -S plugin -B "${{ github.workspace }}/cmake-build" -DCMAKE_VERBOSE_MAKEFILE=YES -DprojectM4_DIR="${{ github.workspace }}/install/lib/cmake/projectM4" -DBUILD_TESTING=ON -DTEST_RENDERING=OFF
         env:
-          projectM4Playlist_DIR: "${{ github.workspace }}/artifacts/lib/cmake/projectM4Playlist"
+          projectM4Playlist_DIR: "${{ github.workspace }}/install/lib/cmake/projectM4Playlist"
 
       - name: Build Release
         id: build
