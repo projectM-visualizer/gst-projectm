@@ -1,6 +1,6 @@
 /* Tests that run the element in a pipeline and look at the frames it renders.
  *
- * fixtures/solid-red.milk covers 75% of the frame in red, which projectM's
+ * The fixtures cover at least 75% of the frame in red, which projectM's
  * built-in idle preset never comes close to. */
 
 #include <gst/audio/audio.h>
@@ -33,7 +33,7 @@ static void on_frame(GstElement *sink, GstBuffer *buffer, GstPad *pad,
   GstVideoInfo info;
   GstVideoFrame frame;
   GstCaps *caps = gst_pad_get_current_caps(pad);
-  guint red = 0;
+  guint red = 0, transparent = 0;
 
   fail_unless(gst_video_info_from_caps(&info, caps));
   gst_caps_unref(caps);
@@ -50,10 +50,13 @@ static void on_frame(GstElement *sink, GstBuffer *buffer, GstPad *pad,
   for (gint y = 0; y < HEIGHT; y++) {
     const guint8 *p = (const guint8 *)GST_VIDEO_FRAME_PLANE_DATA(&frame, 0) +
                       y * GST_VIDEO_FRAME_PLANE_STRIDE(&frame, 0);
-    for (gint x = 0; x < WIDTH; x++, p += 4)
+    for (gint x = 0; x < WIDTH; x++, p += 4) {
       red += p[3] > 200 && p[2] < 50 && p[1] < 50;
+      transparent += p[0] < 255;
+    }
   }
   gst_video_frame_unmap(&frame);
+  fail_unless_equals_int(transparent, 0);
 
   out->red = (gdouble)red / (WIDTH * HEIGHT);
   out->frames++;
@@ -130,6 +133,43 @@ GST_START_TEST(test_preset_is_loaded) {
     fail_unless(red > 0.5, "%s: only %.0f%% red", red_properties[__i__],
                 red * 100);
   }
+}
+GST_END_TEST;
+
+/* The output has to be the finished image, not an intermediate one */
+GST_START_TEST(test_composite_shader) {
+  gdouble red = render("preset=" FIXTURES_DIR "/shader/composite-red.milk").red;
+  fail_unless(red > 0.99, "only %.0f%% red", red * 100);
+}
+GST_END_TEST;
+
+static void grab_frame(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                       gpointer data);
+
+GST_START_TEST(test_orientation) {
+  GstElement *pipeline =
+      create_pipeline(SOURCE "projectm preset=" FIXTURES_DIR
+                             "/../presets/top-red.milk" SINK "out");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstBuffer *last = NULL;
+  GstMapInfo map;
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(grab_frame), &last);
+  play_until_eos(pipeline);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+
+  fail_unless(last != NULL, "no frames rendered");
+  gst_buffer_map(last, &map, GST_MAP_READ);
+  for (gint y = 0; y < HEIGHT; y++) {
+    const guint8 red = map.data[(y * WIDTH + WIDTH / 2) * 4 + 3];
+    if (y < HEIGHT / 4 - 1)
+      fail_unless(red > 200, "row %d from the top is not red", y);
+    else if (y > HEIGHT / 4 + 1)
+      fail_unless(red < 50, "row %d from the top is red", y);
+  }
+  gst_buffer_unmap(last, &map);
+  gst_buffer_unref(last);
 }
 GST_END_TEST;
 
@@ -433,6 +473,13 @@ GST_START_TEST(test_frame_rate_above_sample_rate) {
 }
 GST_END_TEST;
 
+/* Too large for a texture. Must not hang or bring down the process. */
+GST_START_TEST(test_failed_render) {
+  expect_error(SOURCE "projectm ! video/x-raw,width=40000,height=16,"
+                      "framerate=30/1 ! fakesink");
+}
+GST_END_TEST;
+
 static Suite *render_suite(void) {
   Suite *s = suite_create("render");
   TCase *tc = tcase_create("general");
@@ -441,6 +488,8 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_idle_preset);
   tcase_add_loop_test(tc, test_preset_is_loaded, 0,
                       G_N_ELEMENTS(red_properties));
+  tcase_add_test(tc, test_composite_shader);
+  tcase_add_test(tc, test_orientation);
   tcase_add_test(tc, test_directory_without_playlist);
   tcase_add_test(tc, test_missing_preset);
   tcase_add_test(tc, test_two_elements);
@@ -452,6 +501,7 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_nan_samples);
   tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
   tcase_add_test(tc, test_frame_rate_above_sample_rate);
+  tcase_add_test(tc, test_failed_render);
   return s;
 }
 
