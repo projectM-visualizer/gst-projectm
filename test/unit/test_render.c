@@ -220,8 +220,9 @@ GST_END_TEST;
 typedef struct {
   gboolean red;
   guint count;
-  guint frames; /* since the last switch */
-  guint late;   /* frames beyond one second, for all presets together */
+  guint frames;   /* since the last switch */
+  guint late;     /* for all presets together */
+  guint expected; /* frames per preset */
 } Switches;
 
 static void count_switches(GstElement *sink, GstBuffer *buffer, GstPad *pad,
@@ -231,7 +232,8 @@ static void count_switches(GstElement *sink, GstBuffer *buffer, GstPad *pad,
 
   if (red != switches->red) {
     if (switches->count > 1) /* the first preset starts a little later */
-      switches->late += MAX(switches->frames, 30) - 30;
+      switches->late +=
+          MAX(switches->frames, switches->expected) - switches->expected;
     switches->count++;
     switches->frames = 0;
   }
@@ -239,13 +241,13 @@ static void count_switches(GstElement *sink, GstBuffer *buffer, GstPad *pad,
   switches->red = red;
 }
 
-/* Alternates between a red and a black preset, one second each */
-static Switches switch_presets(guint audio_buffers) {
+/* Alternates between a red and a black preset */
+static Switches switch_presets(guint frames_per_preset, guint audio_buffers) {
   gchar *dir = g_dir_make_tmp("projectm-XXXXXX", NULL);
   gchar *red_path = g_build_filename(dir, "a.milk", NULL);
   gchar *black_path = g_build_filename(dir, "b.milk", NULL);
   gchar *preset, *description, *color;
-  Switches switches = {0};
+  Switches switches = {.expected = frames_per_preset};
 
   g_file_get_contents(RED_PRESET, &preset, NULL, NULL);
   fail_unless(g_file_set_contents(red_path, preset, -1, NULL));
@@ -253,11 +255,11 @@ static Switches switch_presets(guint audio_buffers) {
   fail_unless(color != NULL);
   color[strlen("ib_r=")] = '0';
   fail_unless(g_file_set_contents(black_path, preset, -1, NULL));
-  description =
-      g_strdup_printf("audiotestsrc wave=silence num-buffers=%u ! "
-                      "audioconvert ! projectm preset=%s shuffle-presets=false "
-                      "preset-duration=1 soft-cut-duration=0" SINK "out",
-                      audio_buffers, dir);
+  description = g_strdup_printf(
+      "audiotestsrc wave=silence num-buffers=%u ! "
+      "audioconvert ! projectm preset=%s shuffle-presets=false "
+      "preset-duration=%u.%u soft-cut-duration=0" SINK "out",
+      audio_buffers, dir, frames_per_preset / 30, frames_per_preset % 30 / 3);
   GstElement *pipeline = create_pipeline(description);
   GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
 
@@ -281,16 +283,19 @@ static Switches switch_presets(guint audio_buffers) {
 /* Presets switch without a transition, and keep switching */
 GST_START_TEST(test_no_soft_cut) {
   /* In 4.6 seconds. The first one is from no frame to a red frame. */
-  fail_unless_equals_int(switch_presets(200).count, 5);
+  fail_unless_equals_int(switch_presets(30, 200).count, 5);
 }
 GST_END_TEST;
 
 /* Each preset starts counting when the last one ended, so being a frame late
  * adds up */
-GST_START_TEST(test_preset_duration) {
-  Switches switches = switch_presets(850);
+static const guint preset_frames[] = {30, 51}; /* 1.7 seconds is no multiple of
+                                                  projectM's time steps */
 
-  fail_unless(switches.count > 15, "only %u switches in 19 seconds",
+GST_START_TEST(test_preset_duration) {
+  Switches switches = switch_presets(preset_frames[__i__], 850);
+
+  fail_unless(switches.count > 9, "only %u switches in 19 seconds",
               switches.count);
   fail_unless_equals_int(switches.late, 0);
 }
@@ -869,7 +874,7 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_orientation);
   tcase_add_test(tc, test_directory_order);
   tcase_add_test(tc, test_no_soft_cut);
-  tcase_add_test(tc, test_preset_duration);
+  tcase_add_loop_test(tc, test_preset_duration, 0, G_N_ELEMENTS(preset_frames));
   tcase_add_test(tc, test_directory_without_playlist);
   tcase_add_test(tc, test_missing_preset);
   tcase_add_test(tc, test_two_elements);

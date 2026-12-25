@@ -13,6 +13,12 @@
 GST_DEBUG_CATEGORY_STATIC(projectm_debug);
 #define GST_CAT_DEFAULT projectm_debug
 
+// Rounded down, so that nothing takes a frame longer than asked
+static double round_duration(double seconds) {
+  const guint64 steps = seconds * PROJECTM_TIME_STEPS;
+  return MAX(steps, 1) / (double)PROJECTM_TIME_STEPS;
+}
+
 projectm_handle projectm_init(GstProjectM *plugin) {
   projectm_handle handle = NULL;
   projectm_playlist_handle playlist = NULL;
@@ -112,7 +118,8 @@ projectm_handle projectm_init(GstProjectM *plugin) {
   projectm_set_hard_cut_sensitivity(handle, plugin->hard_cut_sensitivity);
   // With 0, projectM never considers the transition finished and stops
   // switching presets
-  projectm_set_soft_cut_duration(handle, MAX(plugin->soft_cut_duration, 0.001));
+  projectm_set_soft_cut_duration(
+      handle, round_duration(MAX(plugin->soft_cut_duration, 0.001)));
 
   // projectM randomizes preset durations by this much, 1 second by default. It
   // has to be set before the first preset is loaded.
@@ -120,7 +127,8 @@ projectm_handle projectm_init(GstProjectM *plugin) {
 
   // Set preset duration, or set to in infinite duration if zero
   if (plugin->preset_duration > 0.0) {
-    projectm_set_preset_duration(handle, plugin->preset_duration);
+    projectm_set_preset_duration(handle,
+                                 round_duration(plugin->preset_duration));
   } else {
     projectm_set_preset_duration(handle, 999999.0);
   }

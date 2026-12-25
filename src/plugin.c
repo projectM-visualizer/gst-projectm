@@ -360,8 +360,6 @@ static gboolean gst_projectm_setup(GstGLBaseAudioVisualizer *glav) {
   return TRUE;
 }
 
-#define TIME_STEPS 65536 // per second
-
 // Timestamps go backwards when seeking. projectM's beat detection doesn't
 // recover from that, so only pass on the time between frames.
 static double advance_time(GstProjectM *plugin, GstVideoFrame *frame) {
@@ -382,9 +380,9 @@ static double advance_time(GstProjectM *plugin, GstVideoFrame *frame) {
   // Timestamps are rounded to nanoseconds, so that can be just too short, which
   // makes them a frame late. Fractions of a power of two hide the rounding,
   // and a double holds them exactly.
-  return gst_util_uint64_scale_round(plugin->priv->time, TIME_STEPS,
+  return gst_util_uint64_scale_round(plugin->priv->time, PROJECTM_TIME_STEPS,
                                      GST_SECOND) /
-         (double)TIME_STEPS;
+         (double)PROJECTM_TIME_STEPS;
 }
 
 static void add_float_samples(GstProjectM *plugin, const gfloat *data,
