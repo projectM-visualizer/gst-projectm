@@ -54,6 +54,18 @@ GST_START_TEST(test_documented_defaults_match) {
 }
 GST_END_TEST;
 
+/* Fading the previous frame is wasted, projectM draws over all of it */
+GST_START_TEST(test_no_fade_by_default) {
+  GEnumValue *value;
+  gint shader;
+
+  g_object_get(element, "shader", &shader, NULL);
+  value = g_enum_get_value(
+      g_type_class_peek(g_type_from_name("GstAudioVisualizerShader")), shader);
+  fail_unless_equals_string(value->value_nick, "none");
+}
+GST_END_TEST;
+
 GST_START_TEST(test_set_properties) {
   gchar *preset, *texture_dir, *mesh_size;
   gfloat beat_sensitivity, hard_cut_sensitivity, easter_egg;
@@ -134,6 +146,7 @@ static Suite *element_suite(void) {
   tcase_add_checked_fixture(tc, setup, teardown);
   tcase_add_test(tc, test_defaults);
   tcase_add_test(tc, test_documented_defaults_match);
+  tcase_add_test(tc, test_no_fade_by_default);
   tcase_add_test(tc, test_set_properties);
   tcase_add_test(tc, test_pad_caps);
   return s;
