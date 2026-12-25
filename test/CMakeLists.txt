@@ -1,5 +1,5 @@
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(GST_CHECK REQUIRED IMPORTED_TARGET gstreamer-check-1.0 gstreamer-audio-1.0 gstreamer-video-1.0)
+pkg_check_modules(GST_CHECK REQUIRED IMPORTED_TARGET gstreamer-check-1.0 gstreamer-audio-1.0 gstreamer-gl-1.0 gstreamer-video-1.0)
 
 # Rendering needs an OpenGL context. Use a virtual X server when available so
 # the tests also run on headless machines and don't open windows.

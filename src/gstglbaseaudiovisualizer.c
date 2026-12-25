@@ -242,11 +242,9 @@ static void gst_gl_base_audio_visualizer_set_context(GstElement *element,
 
   if (old_display && new_display) {
     if (old_display != new_display) {
-      gst_clear_object(&glav->context);
-      if (gst_gl_base_audio_visualizer_find_gl_context_unlocked(glav)) {
-        // TODO does this need to be handled ?
-        // gst_pad_mark_reconfigure (GST_BASE_SRC_PAD (glav));
-      }
+      /* projectM's objects belong to the old context */
+      gst_gl_base_audio_visualizer_stop(glav);
+      /* render() gets a context for the new display */
     }
   }
   gst_clear_object(&old_display);
@@ -474,6 +472,14 @@ static gboolean gst_gl_base_audio_visualizer_render(GstAudioVisualizer *bscope,
   cb_params.in_audio = audio;
   cb_params.out_video = video;
 
+  /* set_context can drop it while playing */
+  if (!glav->context &&
+      !gst_gl_base_audio_visualizer_find_gl_context_unlocked(glav)) {
+    g_rec_mutex_unlock(&glav->priv->context_lock);
+    glav->priv->gl_result = FALSE;
+    return TRUE;
+  }
+
   window = gst_gl_context_get_window(glav->context);
 
   // dispatch render call through the gl thread
@@ -548,7 +554,11 @@ _find_local_gl_context_unlocked(GstGLBaseAudioVisualizer *glav) {
       }
     }
 
-    if (context->display == glav->display) {
+    /* The frames are downloaded anyway, so an unsuitable context downstream
+     * doesn't matter */
+    if (context->display == glav->display &&
+        (gst_gl_context_get_gl_api(context) &
+         GST_GL_BASE_AUDIO_VISUALIZER_GET_CLASS(glav)->supported_gl_api)) {
       glav->context = context;
       return TRUE;
     }
@@ -590,6 +600,9 @@ static gboolean gst_gl_base_audio_visualizer_find_gl_context_unlocked(
       /* just get a GL context.  we don't care */
       glav->context =
           gst_gl_display_get_gl_context_for_thread(glav->display, NULL);
+      if (glav->context &&
+          !(gst_gl_context_get_gl_api(glav->context) & klass->supported_gl_api))
+        gst_clear_object(&glav->context);
       if (!glav->context) {
         if (!gst_gl_display_create_context(glav->display,
                                            glav->priv->other_context,

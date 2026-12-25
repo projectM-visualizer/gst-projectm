@@ -21,12 +21,13 @@ G_BEGIN_DECLS
 #define GL_CONTEXT_LOST 0x0507
 
 /**
- * @brief Print the current OpenGL error to stderr.
+ * @brief Log the current OpenGL error, if there is one.
  *
  * @param context The OpenGL context.
  * @param data Unused.
+ * @return FALSE if rendering can't go on after this error.
  */
-void gl_error_handler(GstGLContext *context, gpointer data);
+gboolean gl_error_handler(GstGLContext *context, gpointer data);
 
 G_END_DECLS
 

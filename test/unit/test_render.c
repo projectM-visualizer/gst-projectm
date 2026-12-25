@@ -7,6 +7,7 @@
 #include <gst/audio/audio.h>
 #include <gst/check/gstcheck.h>
 #include <gst/check/gstharness.h>
+#include <gst/gl/gl.h>
 #include <gst/video/video.h>
 #include <math.h>
 
@@ -455,6 +456,131 @@ GST_START_TEST(test_change_preset_while_stopped) {
 }
 GST_END_TEST;
 
+static void set_new_gl_display(GstElement *element) {
+  GstGLDisplay *display = gst_gl_display_new();
+  GstContext *context = gst_context_new(GST_GL_DISPLAY_CONTEXT_TYPE, TRUE);
+
+  gst_context_set_gl_display(context, display);
+  gst_element_set_context(element, context);
+  gst_context_unref(context);
+  gst_object_unref(display);
+}
+
+/* Applications can hand over their own display at any time */
+GST_START_TEST(test_change_display) {
+  GstElement *pipeline = create_pipeline(
+      SOURCE "projectm name=visualizer preset=" RED_PRESET SINK "out");
+  GstElement *visualizer = gst_bin_get_by_name(GST_BIN(pipeline), "visualizer");
+  Output out;
+
+  connect_output(pipeline, "out", &out);
+  gst_element_set_state(pipeline, GST_STATE_PAUSED);
+  gst_element_get_state(pipeline, NULL, NULL, GST_CLOCK_TIME_NONE);
+  set_new_gl_display(visualizer);
+  play_until_eos(pipeline);
+  fail_unless(out.red > 0.5);
+  gst_object_unref(visualizer);
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
+static void count_other_frames(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                               gpointer data) {
+  if (!frame_is_red(buffer))
+    (*(guint *)data)++;
+}
+
+GST_START_TEST(test_change_display_while_playing) {
+  GstElement *pipeline = create_pipeline(
+      "audiotestsrc is-live=true num-buffers=100 ! audioconvert ! "
+      "projectm name=visualizer preset=" RED_PRESET SINK "out");
+  GstElement *visualizer = gst_bin_get_by_name(GST_BIN(pipeline), "visualizer");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  guint broken = 0;
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(count_other_frames), &broken);
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  for (gint i = 0; i < 40; i++) {
+    g_usleep(20000);
+    set_new_gl_display(visualizer);
+  }
+  play_until_eos(pipeline);
+  fail_unless_equals_int(broken, 0);
+  gst_object_unref(sink);
+  gst_object_unref(visualizer);
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
+/* Must not start projectM before the properties are set */
+GST_START_TEST(test_set_display_twice) {
+  GstElement *pipeline =
+      create_pipeline(SOURCE "projectm name=visualizer" SINK "out");
+  GstElement *visualizer = gst_bin_get_by_name(GST_BIN(pipeline), "visualizer");
+  Output out;
+
+  connect_output(pipeline, "out", &out);
+  set_new_gl_display(visualizer);
+  set_new_gl_display(visualizer);
+  g_object_set(visualizer, "preset", RED_PRESET, NULL);
+  play_until_eos(pipeline);
+  fail_unless(out.red > 0.5);
+  gst_object_unref(visualizer);
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
+#ifdef __linux__
+#define MESA_EGL "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+
+/* Not every GStreamer or driver supports desktop OpenGL on EGL */
+static gboolean use_egl(void) {
+  GstGLDisplay *display;
+  GstGLContext *context = NULL;
+
+  g_setenv("GST_GL_PLATFORM", "egl", TRUE);
+  /* Other drivers may need a real screen */
+  if (g_file_test(MESA_EGL, G_FILE_TEST_EXISTS))
+    g_setenv("__EGL_VENDOR_LIBRARY_FILENAMES", MESA_EGL, FALSE);
+
+  display = gst_gl_display_new();
+  gst_gl_display_filter_gl_api(display, GST_GL_API_OPENGL3);
+  GST_OBJECT_LOCK(display);
+  gst_gl_display_create_context(display, NULL, &context, NULL);
+  GST_OBJECT_UNLOCK(display);
+  gst_object_unref(display);
+  if (!context) {
+    g_printerr("Skipped, no EGL with desktop OpenGL\n");
+    return FALSE;
+  }
+  gst_object_unref(context);
+  return TRUE;
+}
+
+/* EGL prefers OpenGL ES if the element accepts it, which projectM can't use */
+GST_START_TEST(test_egl) {
+  if (use_egl())
+    fail_unless(render("preset=" RED_PRESET).red > 0.5);
+}
+GST_END_TEST;
+
+/* The window creates an OpenGL ES context, which projectM can't share */
+GST_START_TEST(test_egl_window) {
+  GstElement *window = gst_element_factory_make("glimagesink", NULL);
+
+  if (window && use_egl()) {
+    GstElement *pipeline =
+        create_pipeline(SOURCE "projectm preset=" RED_PRESET
+                               " ! video/x-raw,width=64,height=48 ! "
+                               "glimagesink sync=false");
+    play_until_eos(pipeline);
+    gst_object_unref(pipeline);
+  }
+  gst_clear_object(&window);
+}
+GST_END_TEST;
+#endif
+
 static void change_size(GstElement *sink, GstBuffer *buffer, GstPad *pad,
                         gpointer data) {
   GstElement *filter = data;
@@ -611,6 +737,13 @@ static Suite *render_suite(void) {
   tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
   tcase_add_test(tc, test_frame_rate_above_sample_rate);
   tcase_add_test(tc, test_failed_render);
+  tcase_add_test(tc, test_change_display);
+  tcase_add_test(tc, test_change_display_while_playing);
+  tcase_add_test(tc, test_set_display_twice);
+#ifdef __linux__
+  tcase_add_test(tc, test_egl);
+  tcase_add_test(tc, test_egl_window);
+#endif
   return s;
 }
 
