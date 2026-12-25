@@ -31,7 +31,7 @@ struct _GstProjectMPrivate {
   projectm_handle handle;
 
   GstClockTime last_pts;
-  double time; // in seconds, never goes backwards
+  GstClockTime time; // never goes backwards
 
   // Offscreen render target. Headless GL contexts (EGL surfaceless) have no
   // default framebuffer to draw to.
@@ -371,12 +371,18 @@ static double advance_time(GstProjectM *plugin, GstVideoFrame *frame) {
         pts > last_pts ? pts - last_pts
                        : gst_util_uint64_scale(GST_SECOND, frame->info.fps_d,
                                                frame->info.fps_n);
-    plugin->priv->time += (double)elapsed / GST_SECOND;
+    plugin->priv->time += elapsed;
   }
   if (GST_CLOCK_TIME_IS_VALID(pts))
     plugin->priv->last_pts = pts;
 
-  return plugin->priv->time;
+  // Presets end when the difference between two times reaches their duration.
+  // Timestamps are rounded to nanoseconds, so that can be just too short, which
+  // makes them a frame late. Fractions of a power of two hide the rounding,
+  // and a double holds them exactly.
+  return gst_util_uint64_scale_round(plugin->priv->time, PROJECTM_TIME_STEPS,
+                                     GST_SECOND) /
+         (double)PROJECTM_TIME_STEPS;
 }
 
 static void add_float_samples(GstProjectM *plugin, const gfloat *data,

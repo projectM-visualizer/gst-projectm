@@ -6,6 +6,12 @@
 #include "plugin.h"
 #include <projectM-4/projectM.h>
 
+/**
+ * @brief Times and durations are passed to projectM in multiples of 1/65536
+ * seconds, which a double holds exactly.
+ */
+#define PROJECTM_TIME_STEPS 65536
+
 G_BEGIN_DECLS
 
 /**
