@@ -27,7 +27,7 @@ GST_DEBUG_CATEGORY_STATIC(gst_projectm_debug);
 #define GST_CAT_DEFAULT gst_projectm_debug
 
 struct _GstProjectMPrivate {
-  GLenum gl_format;
+  GLenum gl_type; // how ReadPixels orders the color channels
   projectm_handle handle;
 
   GstClockTime last_pts;
@@ -326,16 +326,15 @@ static gboolean gst_projectm_setup(GstGLBaseAudioVisualizer *glav) {
   // format
   const GstVideoFormat video_format = GST_VIDEO_INFO_FORMAT(&bscope->vinfo);
 
-  // TODO: why is the reversed byte order needed when copying pixel data from
-  // OpenGL ?
   switch (video_format) {
   case GST_VIDEO_FORMAT_ABGR:
-    plugin->priv->gl_format = GL_RGBA;
+    // One integer per pixel with red in the highest byte, which comes last in
+    // memory on little-endian machines
+    plugin->priv->gl_type = GL_UNSIGNED_INT_8_8_8_8;
     break;
 
   case GST_VIDEO_FORMAT_RGBA:
-    // GL_ABGR_EXT does not seem to be well-supported, does not work on Windows
-    plugin->priv->gl_format = GL_ABGR_EXT;
+    plugin->priv->gl_type = GL_UNSIGNED_BYTE;
     break;
 
   default:
@@ -462,8 +461,7 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
   glFunctions->BlitFramebuffer(0, 0, width, height, 0, height, width, 0,
                                GL_COLOR_BUFFER_BIT, GL_NEAREST);
   glFunctions->BindFramebuffer(GL_READ_FRAMEBUFFER, plugin->priv->fbo[1]);
-  glFunctions->ReadPixels(0, 0, width, height, plugin->priv->gl_format,
-                          GL_UNSIGNED_INT_8_8_8_8,
+  glFunctions->ReadPixels(0, 0, width, height, GL_RGBA, plugin->priv->gl_type,
                           (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(video, 0));
 
   gst_buffer_unmap(audio, &audioMap);

@@ -186,6 +186,41 @@ GST_START_TEST(test_orientation) {
 }
 GST_END_TEST;
 
+static const struct {
+  const gchar *format;
+  guint red, green, blue, alpha; /* position in memory */
+} pixel_formats[] = {{"ABGR", 3, 2, 1, 0}, {"RGBA", 0, 1, 2, 3}};
+
+GST_START_TEST(test_pixel_format) {
+  gchar *description = g_strdup_printf(
+      SOURCE "projectm preset=" FIXTURES_DIR "/../presets/orange.milk ! "
+             "video/x-raw,format=%s,width=64,height=48,framerate=30/1 ! "
+             "fakesink sync=false signal-handoffs=true name=out",
+      pixel_formats[__i__].format);
+  GstElement *pipeline = create_pipeline(description);
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstBuffer *last = NULL;
+  GstMapInfo map;
+  const guint8 *pixel;
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(grab_frame), &last);
+  play_until_eos(pipeline);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+  g_free(description);
+
+  fail_unless(last != NULL, "no frames rendered");
+  gst_buffer_map(last, &map, GST_MAP_READ);
+  pixel = map.data + (HEIGHT / 2 * WIDTH + WIDTH / 8) * 4;
+  fail_unless(pixel[pixel_formats[__i__].red] > 200);
+  fail_unless(ABS(pixel[pixel_formats[__i__].green] - 128) < 20);
+  fail_unless(pixel[pixel_formats[__i__].blue] < 50);
+  fail_unless_equals_int(pixel[pixel_formats[__i__].alpha], 255);
+  gst_buffer_unmap(last, &map);
+  gst_buffer_unref(last);
+}
+GST_END_TEST;
+
 /* Without shuffling, directories play in alphabetical order */
 GST_START_TEST(test_directory_order) {
   gchar *dir = g_dir_make_tmp("projectm-XXXXXX", NULL);
@@ -844,6 +879,7 @@ static Suite *render_suite(void) {
                       G_N_ELEMENTS(red_properties));
   tcase_add_test(tc, test_composite_shader);
   tcase_add_test(tc, test_orientation);
+  tcase_add_loop_test(tc, test_pixel_format, 0, G_N_ELEMENTS(pixel_formats));
   tcase_add_test(tc, test_directory_order);
   tcase_add_test(tc, test_no_soft_cut);
   tcase_add_test(tc, test_directory_without_playlist);

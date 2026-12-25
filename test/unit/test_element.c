@@ -135,6 +135,8 @@ GST_START_TEST(test_pad_caps) {
                                      "rate=44100");
   check_pad_accepts("src", "video/x-raw,format=ABGR,width=320,height=240,"
                            "framerate=30/1");
+  check_pad_accepts("src", "video/x-raw,format=RGBA,width=320,height=240,"
+                           "framerate=30/1");
 }
 GST_END_TEST;
 

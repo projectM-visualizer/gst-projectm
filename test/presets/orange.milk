@@ -1,0 +1,18 @@
+[preset00]
+// Like solid-red.milk, but every color channel has a different value, to
+// check the order of the channels in the output.
+fGammaAdj=1
+fDecay=0
+zoom=1
+rot=0
+warp=0
+nWaveMode=0
+fWaveAlpha=0
+wave_a=0
+ob_size=0
+ob_a=0
+ib_size=0.5
+ib_r=1
+ib_g=0.5
+ib_b=0
+ib_a=1
