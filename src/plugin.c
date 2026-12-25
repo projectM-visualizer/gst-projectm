@@ -533,8 +533,8 @@ static void gst_projectm_class_init(GstProjectMClass *klass) {
       gobject_class, PROP_BEAT_SENSITIVITY,
       g_param_spec_float(
           "beat-sensitivity", "Beat Sensitivity",
-          "Controls the sensitivity to audio beats. Higher values make the "
-          "visualizer respond more strongly to beats.",
+          "Has no effect, libprojectM ignores it since version 4.1. Kept so "
+          "that existing pipelines still work.",
           0.0, 5.0, DEFAULT_BEAT_SENSITIVITY,
           G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
 

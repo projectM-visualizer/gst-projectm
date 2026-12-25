@@ -68,7 +68,6 @@ case "$1" in
             projectm \
             preset="test/presets/250-wavecode.milk" \
             texture-dir="test/textures" \
-            beat-sensitivity=0.5 \
             hard-cut-duration=1 \
             hard-cut-enabled=true \
             hard-cut-sensitivity=0.5 \
