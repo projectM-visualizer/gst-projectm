@@ -54,7 +54,6 @@ switch ($args) {
             projectm `
             preset="test/presets/215-wave.milk" `
             texture-dir="test/textures" `
-            beat-sensitivity=0.5 `
             hard-cut-duration=1 `
             hard-cut-enabled=true `
             hard-cut-sensitivity=0.5 `
