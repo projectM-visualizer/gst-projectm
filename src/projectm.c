@@ -110,7 +110,9 @@ projectm_handle projectm_init(GstProjectM *plugin) {
   projectm_set_hard_cut_duration(handle, plugin->hard_cut_duration);
   projectm_set_hard_cut_enabled(handle, plugin->hard_cut_enabled);
   projectm_set_hard_cut_sensitivity(handle, plugin->hard_cut_sensitivity);
-  projectm_set_soft_cut_duration(handle, plugin->soft_cut_duration);
+  // With 0, projectM never considers the transition finished and stops
+  // switching presets
+  projectm_set_soft_cut_duration(handle, MAX(plugin->soft_cut_duration, 0.001));
 
   // projectM randomizes preset durations by this much, 1 second by default. It
   // has to be set before the first preset is loaded.

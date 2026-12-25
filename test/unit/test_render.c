@@ -64,6 +64,17 @@ static void on_frame(GstElement *sink, GstBuffer *buffer, GstPad *pad,
   out->frames++;
 }
 
+static gboolean frame_is_red(GstBuffer *frame) {
+  GstMapInfo map;
+  gboolean red;
+
+  fail_unless(frame != NULL, "no frames rendered");
+  gst_buffer_map(frame, &map, GST_MAP_READ);
+  red = map.data[(HEIGHT / 2 * WIDTH + WIDTH / 8) * 4 + 3] > 128;
+  gst_buffer_unmap(frame, &map);
+  return red;
+}
+
 static GstElement *create_pipeline(const gchar *description) {
   GError *error = NULL;
   GstElement *pipeline = gst_parse_launch(description, &error);
@@ -203,6 +214,62 @@ GST_START_TEST(test_directory_order) {
   g_free(dir);
 
   fail_unless(red > 0.5, "the first preset was not played first");
+}
+GST_END_TEST;
+
+static void count_switches(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                           gpointer data) {
+  struct {
+    gboolean red;
+    guint count;
+  } *switches = data;
+  const gboolean red = frame_is_red(buffer);
+
+  switches->count += red != switches->red;
+  switches->red = red;
+}
+
+/* Presets switch without a transition, and keep switching */
+GST_START_TEST(test_no_soft_cut) {
+  gchar *dir = g_dir_make_tmp("projectm-XXXXXX", NULL);
+  gchar *red_path = g_build_filename(dir, "a.milk", NULL);
+  gchar *black_path = g_build_filename(dir, "b.milk", NULL);
+  gchar *preset, *description, *color;
+  struct {
+    gboolean red;
+    guint count;
+  } switches = {0};
+
+  g_file_get_contents(RED_PRESET, &preset, NULL, NULL);
+  fail_unless(g_file_set_contents(red_path, preset, -1, NULL));
+  color = strstr(preset, "ib_r=1");
+  fail_unless(color != NULL);
+  color[strlen("ib_r=")] = '0';
+  fail_unless(g_file_set_contents(black_path, preset, -1, NULL));
+  description =
+      g_strdup_printf("audiotestsrc wave=silence num-buffers=200 ! "
+                      "audioconvert ! projectm preset=%s shuffle-presets=false "
+                      "preset-duration=1 soft-cut-duration=0" SINK "out",
+                      dir);
+  GstElement *pipeline = create_pipeline(description);
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(count_switches), &switches);
+  play_until_eos(pipeline);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+
+  g_remove(red_path);
+  g_remove(black_path);
+  g_rmdir(dir);
+  g_free(description);
+  g_free(preset);
+  g_free(red_path);
+  g_free(black_path);
+  g_free(dir);
+
+  /* In 4.6 seconds. The first one is from no frame to a red frame. */
+  fail_unless_equals_int(switches.count, 5);
 }
 GST_END_TEST;
 
@@ -382,17 +449,6 @@ GST_START_TEST(test_nan_samples) {
   gst_harness_teardown(h);
 }
 GST_END_TEST;
-
-static gboolean frame_is_red(GstBuffer *frame) {
-  GstMapInfo map;
-  gboolean red;
-
-  fail_unless(frame != NULL, "no frames rendered");
-  gst_buffer_map(frame, &map, GST_MAP_READ);
-  red = map.data[(HEIGHT / 2 * WIDTH + WIDTH / 8) * 4 + 3] > 128;
-  gst_buffer_unmap(frame, &map);
-  return red;
-}
 
 #define BASS_SOURCE "audiotestsrc freq=100 num-buffers=300 ! audioconvert ! "
 
@@ -789,6 +845,7 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_composite_shader);
   tcase_add_test(tc, test_orientation);
   tcase_add_test(tc, test_directory_order);
+  tcase_add_test(tc, test_no_soft_cut);
   tcase_add_test(tc, test_directory_without_playlist);
   tcase_add_test(tc, test_missing_preset);
   tcase_add_test(tc, test_two_elements);
