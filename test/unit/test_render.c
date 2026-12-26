@@ -848,6 +848,45 @@ static void expect_error(const gchar *description) {
   gst_object_unref(pipeline);
 }
 
+/* Remembers the largest piece of memory it was asked for */
+typedef GstAllocator LargestAllocator;
+typedef GstAllocatorClass LargestAllocatorClass;
+G_DEFINE_TYPE(LargestAllocator, largest_allocator, GST_TYPE_ALLOCATOR)
+
+static GstAllocator *system_allocator;
+static gsize largest;
+
+static GstMemory *largest_allocator_alloc(GstAllocator *allocator, gsize size,
+                                          GstAllocationParams *params) {
+  largest = MAX(largest, size);
+  return gst_allocator_alloc(system_allocator, size, params);
+}
+
+static void largest_allocator_class_init(LargestAllocatorClass *klass) {
+  klass->alloc = largest_allocator_alloc;
+}
+
+static void largest_allocator_init(LargestAllocator *allocator) {}
+
+/* A frame must not come with all audio since the start, or each one takes
+ * longer than the one before */
+GST_START_TEST(test_audio_does_not_pile_up) {
+  GstElement *pipeline = create_pipeline(
+      "audiotestsrc num-buffers=200 ! audio/x-raw,format=S16LE,rate=44100,"
+      "channels=2 ! projectm" SINK "out");
+
+  system_allocator = gst_allocator_find(GST_ALLOCATOR_SYSMEM);
+  gst_allocator_set_default(g_object_new(largest_allocator_get_type(), NULL));
+  play_until_eos(pipeline);
+  gst_allocator_set_default(gst_object_ref(system_allocator));
+  gst_object_unref(pipeline);
+
+  /* A tenth of a second. A frame has a thirtieth. */
+  fail_unless(largest > 0);
+  fail_unless(largest < 4410 * 4, "%d bytes at once", (gint)largest);
+}
+GST_END_TEST;
+
 /* There would be frames without any audio */
 GST_START_TEST(test_frame_rate_above_sample_rate) {
   expect_error(SOURCE "projectm ! video/x-raw,width=64,height=48,"
@@ -884,6 +923,7 @@ static Suite *render_suite(void) {
                       G_N_ELEMENTS(audio_formats));
   tcase_add_test(tc, test_audio_format_change);
   tcase_add_test(tc, test_nan_samples);
+  tcase_add_test(tc, test_audio_does_not_pile_up);
   tcase_add_test(tc, test_beats_after_restart);
   tcase_add_test(tc, test_beats_after_seek_back);
   tcase_add_test(tc, test_change_preset_while_stopped);
