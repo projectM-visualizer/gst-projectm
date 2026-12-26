@@ -60,6 +60,7 @@ GST_DEBUG_CATEGORY_STATIC(GST_CAT_DEFAULT);
 struct _GstGLBaseAudioVisualizerPrivate {
   GstBufferPool *pool;  /* of GL memory, NULL if the frames are downloaded */
   gint64 earliest_time; /* frames before this running time are late */
+  GstClockTime frame_duration;
   guint64 dropped;
   GstGLContext *other_context;
 
@@ -131,6 +132,10 @@ static GstPadProbeReturn
 gst_gl_base_audio_visualizer_src_event(GstPad *pad, GstPadProbeInfo *info,
                                        gpointer data);
 
+static GstPadProbeReturn
+gst_gl_base_audio_visualizer_peer_caps(GstPad *pad, GstPadProbeInfo *info,
+                                       gpointer data);
+
 static GstFlowReturn gst_gl_base_audio_visualizer_chain(GstPad *pad,
                                                         GstObject *parent,
                                                         GstBuffer *buffer);
@@ -196,6 +201,9 @@ static void gst_gl_base_audio_visualizer_init(GstGLBaseAudioVisualizer *glav) {
   GstPad *srcpad = gst_element_get_static_pad(GST_ELEMENT(glav), "src");
   gst_pad_add_probe(srcpad, GST_PAD_PROBE_TYPE_EVENT_UPSTREAM,
                     gst_gl_base_audio_visualizer_src_event, glav, NULL);
+  gst_pad_add_probe(
+      srcpad, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM | GST_PAD_PROBE_TYPE_PULL,
+      gst_gl_base_audio_visualizer_peer_caps, glav, NULL);
   gst_object_unref(srcpad);
 
   gst_gl_base_audio_visualizer_start(glav);
@@ -354,6 +362,7 @@ gst_gl_base_audio_visualizer_push_gl_frame(GstGLBaseAudioVisualizer *glav,
     gst_object_sync_values(GST_OBJECT(glav), pts);
 
     GST_OBJECT_LOCK(glav);
+    glav->priv->frame_duration = duration;
     earliest_time = glav->priv->earliest_time;
     GST_OBJECT_UNLOCK(glav);
 
@@ -415,10 +424,68 @@ gst_gl_base_audio_visualizer_src_event(GstPad *pad, GstPadProbeInfo *info,
     if (GST_CLOCK_TIME_IS_VALID(timestamp)) {
       GST_OBJECT_LOCK(glav);
       /* As in GstAudioVisualizer: if it's late, aim for a later frame */
-      glav->priv->earliest_time = timestamp + (diff > 0 ? 2 * diff : diff);
+      glav->priv->earliest_time =
+          timestamp +
+          (diff > 0 ? 2 * diff + (GstClockTimeDiff)glav->priv->frame_duration
+                    : diff);
       GST_OBJECT_UNLOCK(glav);
     }
   }
+  return GST_PAD_PROBE_OK;
+}
+
+/* Whether an element downstream already has a context, and it can't share
+ * textures with ours */
+static gboolean has_foreign_context(GstGLBaseAudioVisualizer *glav) {
+  GstGLContext *other = NULL;
+  gboolean result = FALSE;
+
+  if (gst_gl_query_local_gl_context(GST_ELEMENT(glav), GST_PAD_SRC, &other) &&
+      other) {
+    g_rec_mutex_lock(&glav->priv->context_lock);
+    if (glav->context)
+      result = !gst_gl_context_can_share(other, glav->context);
+    else
+      result =
+          !(gst_gl_context_get_gl_api(other) &
+            GST_GL_BASE_AUDIO_VISUALIZER_GET_CLASS(glav)->supported_gl_api);
+    g_rec_mutex_unlock(&glav->priv->context_lock);
+  }
+  gst_clear_object(&other);
+  return result;
+}
+
+/* Sinks change their state first, so glimagesink may have made an OpenGL ES
+ * context before we could ask for desktop OpenGL. Leaves GL memory out of what
+ * downstream accepts then, unless there's nothing else. */
+static GstPadProbeReturn
+gst_gl_base_audio_visualizer_peer_caps(GstPad *pad, GstPadProbeInfo *info,
+                                       gpointer data) {
+  GstGLBaseAudioVisualizer *glav = GST_GL_BASE_AUDIO_VISUALIZER(data);
+  GstQuery *query = GST_PAD_PROBE_INFO_QUERY(info);
+  GstCaps *caps, *template, *system;
+
+  if (GST_QUERY_TYPE(query) != GST_QUERY_CAPS)
+    return GST_PAD_PROBE_OK;
+  gst_query_parse_caps_result(query, &caps);
+  if (!caps)
+    return GST_PAD_PROBE_OK;
+
+  template = gst_pad_get_pad_template_caps(pad);
+  system = gst_caps_intersect_full(caps, template, GST_CAPS_INTERSECT_FIRST);
+  gst_caps_unref(template);
+  system = gst_caps_make_writable(system);
+  for (guint i = gst_caps_get_size(system); i-- > 0;) {
+    if (gst_caps_features_contains(gst_caps_get_features(system, i),
+                                   GST_CAPS_FEATURE_MEMORY_GL_MEMORY))
+      gst_caps_remove_structure(system, i);
+  }
+  if (!gst_caps_is_empty(system) && has_foreign_context(glav)) {
+    GST_INFO_OBJECT(glav, "can't share textures downstream, using system "
+                          "memory");
+    gst_query_set_caps_result(query, system);
+  }
+  gst_caps_unref(system);
   return GST_PAD_PROBE_OK;
 }
 

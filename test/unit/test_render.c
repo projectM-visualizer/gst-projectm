@@ -315,6 +315,66 @@ GST_START_TEST(test_gl_memory_not_shared) {
 }
 GST_END_TEST;
 
+/* With EGL, glimagesink makes an OpenGL ES context before projectM is asked.
+ * Frames go through system memory then. */
+GST_START_TEST(test_glimagesink_egl) {
+  GstElementFactory *factory = gst_element_factory_find("glimagesink");
+  GstElement *pipeline;
+
+  if (!factory) {
+    g_print("Skipping, glimagesink isn't installed\n");
+    return;
+  }
+  gst_object_unref(factory);
+
+  g_setenv("GST_GL_PLATFORM", "egl", TRUE);
+  g_setenv("GST_GL_WINDOW", "surfaceless", TRUE);
+  pipeline = create_pipeline(SOURCE "projectm ! glimagesink sync=false");
+  play_until_eos(pipeline);
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
+/* Says once that a frame was 200 ms late */
+static void report_late(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                        gpointer data) {
+  guint *frames = data;
+
+  if (++*frames == 5)
+    gst_pad_push_event(pad, gst_event_new_qos(GST_QOS_TYPE_UNDERFLOW, 0.5,
+                                              200 * GST_MSECOND,
+                                              GST_BUFFER_PTS(buffer)));
+}
+
+/* Late frames are skipped in the same way in both kinds of memory */
+GST_START_TEST(test_late_frames) {
+  static const gchar *const caps[] = {
+      "video/x-raw,format=ABGR",
+      "video/x-raw(memory:GLMemory),format=RGBA",
+  };
+  guint frames[2] = {0};
+
+  for (guint i = 0; i < 2; i++) {
+    gchar *description = g_strdup_printf(
+        "audiotestsrc wave=silence num-buffers=60 ! audioconvert ! projectm ! "
+        "%s,width=64,height=48,framerate=30/1 ! "
+        "fakesink sync=false qos=false signal-handoffs=true name=out",
+        caps[i]);
+    GstElement *pipeline = create_pipeline(description);
+    GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+
+    g_signal_connect(sink, "handoff", G_CALLBACK(report_late), &frames[i]);
+    play_until_eos(pipeline);
+    gst_object_unref(sink);
+    gst_object_unref(pipeline);
+    g_free(description);
+  }
+  /* 60 buffers of 1024 samples would be about 42 frames */
+  fail_unless(frames[0] < 40, "no frames were skipped");
+  fail_unless_equals_int(frames[0], frames[1]);
+}
+GST_END_TEST;
+
 /* Without shuffling, directories play in alphabetical order */
 GST_START_TEST(test_directory_order) {
   gchar *dir = g_dir_make_tmp("projectm-XXXXXX", NULL);
@@ -1003,6 +1063,8 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_orientation);
   tcase_add_loop_test(tc, test_gl_memory, 0, G_N_ELEMENTS(gl_formats));
   tcase_add_test(tc, test_gl_memory_not_shared);
+  tcase_add_test(tc, test_glimagesink_egl);
+  tcase_add_test(tc, test_late_frames);
   tcase_add_test(tc, test_directory_order);
   tcase_add_test(tc, test_no_soft_cut);
   tcase_add_loop_test(tc, test_preset_duration, 0, G_N_ELEMENTS(preset_frames));
