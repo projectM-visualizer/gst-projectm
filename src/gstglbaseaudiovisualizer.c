@@ -505,6 +505,10 @@ static gboolean gst_gl_base_audio_visualizer_render(GstAudioVisualizer *bscope,
 
   gst_object_unref(window);
 
+  /* Before 1.24.4, GstAudioVisualizer only ever adds to this buffer. Each
+   * frame would copy all audio since the start. */
+  gst_buffer_remove_all_memory(audio);
+
   g_rec_mutex_unlock(&glav->priv->context_lock);
 
   if (glav->priv->gl_result) {
