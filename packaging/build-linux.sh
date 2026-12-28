@@ -33,25 +33,8 @@ case "$ID" in
         ;;
 esac
 
-# Everything uses the same projectM, whatever its master branch looks like today
-git init -q "$build/projectm"
-cd "$build/projectm"
-git fetch -q --depth 1 https://github.com/projectM-visualizer/projectm.git \
-    "$(cat "$source_dir/packaging/projectm-commit")"
-git -c advice.detachedHead=false checkout -q FETCH_HEAD
-git submodule -q update --init --depth 1
 cd "$build"
-
-cmake -G Ninja -S projectm -B projectm-build \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX="$build/projectm-install" \
-    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-    -DBUILD_SHARED_LIBS=OFF \
-    -DENABLE_PLAYLIST=ON \
-    -DENABLE_SYSTEM_GLM=OFF \
-    -DENABLE_SYSTEM_PROJECTM_EVAL=OFF
-cmake --build projectm-build
-cmake --install projectm-build >/dev/null
+"$source_dir/packaging/build-projectm.sh" "$build/projectm-install"
 
 cmake -G Ninja -S "$source_dir" -B plugin-build \
     -DCMAKE_BUILD_TYPE=Release \

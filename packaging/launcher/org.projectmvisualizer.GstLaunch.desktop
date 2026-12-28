@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=gst-projectM Launch
+Comment=Visualize music with projectM and GStreamer
+Exec=projectm-gst-launch
+Icon=org.projectmvisualizer.GstLaunch
+Categories=AudioVideo;Audio;Video;

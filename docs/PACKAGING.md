@@ -1,11 +1,13 @@
 ## Packaging
 
-The [release workflow](../.github/workflows/release.yml) makes these packages. Each contains projectM, linked statically and built for desktop OpenGL.
+The [release workflow](../.github/workflows/release.yml) makes these packages. Each contains projectM, linked statically and built for desktop OpenGL. They are for x86_64.
 
 | Package | For |
 | --- | --- |
 | `gstreamer1.0-projectm-static-gl_*.deb` | Ubuntu 24.04 and 26.04 |
 | `gstreamer1-projectm-static-gl-*.rpm` | Fedora 44 and 45 |
+| `gst-projectm-*-gl-x86_64.AppImage` | Linux with glibc 2.35 or newer, includes GStreamer |
+| `gst-projectm-*-gl-x86_64.flatpak` | Linux with Flatpak, uses GStreamer of the Freedesktop runtime |
 | `gstprojectm-*-windows-x64-static-gl.zip` | Windows |
 
 ### Making a release
@@ -30,4 +32,22 @@ docker run --rm -v "$PWD:/source:ro" -v "$PWD/dist:/dist" ubuntu:26.04 /source/p
 docker run --rm -v "$PWD:/source:ro" ubuntu:26.04 /source/packaging/test-linux.sh "/source/dist/PACKAGE"
 ```
 
+The AppImage is built on Ubuntu 22.04, because it doesn't work with an older glibc than it was built with. The Flatpak needs a container that can create a sandbox:
+
+```bash
+docker run --rm -v "$PWD:/source:ro" -v "$PWD/dist:/dist" ubuntu:22.04 /source/packaging/build-appimage.sh /dist
+docker run --rm -v "$PWD:/source:ro" ubuntu:22.04 /source/packaging/test-bundle.sh "/source/dist/APPIMAGE"
+
+docker run --rm --privileged -v "$PWD:/source:ro" -v "$PWD/dist:/dist" fedora:45 /source/packaging/build-flatpak.sh /dist
+docker run --rm --privileged -v "$PWD:/source:ro" fedora:45 /source/packaging/test-bundle.sh "/source/dist/FLATPAK"
+```
+
 For another version of a distribution, add its image to the workflow. The names and versions of the packages come from `cmake/Packaging.cmake`.
+
+### Licenses in the AppImage
+
+The AppImage contains GStreamer, FFmpeg and libraries from Ubuntu. `packaging/build-appimage.sh` lists the GStreamer plugins and leaves out everything under the GPL, such as the x264 encoder, so that the LGPL applies to the whole. Keep it that way when adding a plugin.
+
+It also makes an archive with the sources of everything that was put into the AppImage, as the LGPL asks for. The release has to have both.
+
+The Flatpak only contains the plugin. GStreamer is in the runtime, which comes from Flathub.

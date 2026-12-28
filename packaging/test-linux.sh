@@ -44,24 +44,4 @@ case "$package" in
         ;;
 esac
 
-info=$(gst-inspect-1.0 --no-colors projectm)
-echo "$info" | sed -n '/Plugin Details/,/^$/p'
-if [ -n "${GSTPROJECTM_VERSION:-}" ]; then
-    if ! grep -q "Version  *$GSTPROJECTM_VERSION$" <<<"$info"; then
-        echo "Expected version $GSTPROJECTM_VERSION" >&2
-        exit 1
-    fi
-fi
-
-# This preset covers 75% of the picture in red
-video=$(mktemp)
-xvfb-run -a gst-launch-1.0 -q audiotestsrc num-buffers=50 ! audioconvert ! \
-    projectm preset="$source_dir/test/fixtures/solid-red.milk" ! \
-    video/x-raw,width=320,height=240,framerate=30/1 ! \
-    videoconvert ! video/x-raw,format=RGB ! filesink location="$video"
-tail -c $((320 * 240 * 3)) "$video" | od -An -v -tu1 -w3 | awk '
-    $1 > 200 && $2 < 50 && $3 < 50 { red++ }
-    END {
-        printf "%d%% of the last frame is red\n", red * 100 / NR
-        exit NR != 320 * 240 || red < NR * 0.7
-    }'
+"$source_dir/packaging/test-render.sh" gst-inspect-1.0 gst-launch-1.0

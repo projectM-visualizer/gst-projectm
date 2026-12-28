@@ -1,0 +1,17 @@
+#!/bin/bash
+# Starts projectm-gst-launch in the AppImage. gst-inspect-1.0 as the first
+# argument runs that instead.
+root=$(dirname "$(readlink -f "$0")")
+export PATH="$root/usr/bin:$PATH"
+
+# Plugins of the system may need another version of GStreamer. The registry is
+# a list of plugins, so it has to be a separate one as well.
+export GST_PLUGIN_PATH_1_0=
+export GST_PLUGIN_SYSTEM_PATH_1_0="$root/usr/lib/gstreamer-1.0"
+export GST_PLUGIN_SCANNER_1_0="$root/usr/bin/gst-plugin-scanner"
+export GST_REGISTRY_1_0="${XDG_CACHE_HOME:-$HOME/.cache}/projectm-gst-launch/registry.bin"
+
+if [ "${1:-}" != gst-inspect-1.0 ]; then
+    set -- projectm-gst-launch "$@"
+fi
+exec "$@"

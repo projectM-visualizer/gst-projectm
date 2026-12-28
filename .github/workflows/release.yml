@@ -75,6 +75,52 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  bundle:
+    name: ${{ matrix.name }}
+    needs: version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Old, because it doesn't work on anything older
+          - name: AppImage
+            image: ubuntu:22.04
+            test-images: ubuntu:22.04 fedora:45
+          # Has to create a sandbox in the container
+          - name: Flatpak
+            image: fedora:45
+            test-images: fedora:45
+            options: --privileged
+    env:
+      IMAGE: ${{ matrix.image }}
+      TEST_IMAGES: ${{ matrix.test-images }}
+      OPTIONS: ${{ matrix.options }}
+      NAME: ${{ matrix.name }}
+      GSTPROJECTM_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: |
+          mkdir dist
+          # shellcheck disable=SC2086
+          docker run --rm $OPTIONS -e GSTPROJECTM_VERSION -v "$PWD:/source:ro" -v "$PWD/dist:/dist" "$IMAGE" "/source/packaging/build-${NAME,,}.sh" /dist
+
+      - name: Test
+        run: |
+          for image in $TEST_IMAGES; do
+            # shellcheck disable=SC2086
+            docker run --rm $OPTIONS -e GSTPROJECTM_VERSION -v "$PWD:/source:ro" "$image" /source/packaging/test-bundle.sh "/source/$(find dist -iname "*.$NAME")"
+          done
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
   windows:
     name: Package for Windows
     needs: version
@@ -159,7 +205,7 @@ jobs:
 
   release:
     name: Draft Release
-    needs: [version, linux, windows]
+    needs: [version, linux, bundle, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:

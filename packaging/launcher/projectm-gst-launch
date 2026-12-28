@@ -1,0 +1,9 @@
+#!/bin/bash
+# The command of the AppImage and the Flatpak: gst-launch-1.0, or without
+# arguments a window that shows what the default audio input hears.
+if [ $# -eq 0 ]; then
+    set -- autoaudiosrc ! queue ! audioconvert ! audioresample ! projectm ! \
+        video/x-raw,width=1024,height=768,framerate=60/1 ! \
+        videoconvert ! autovideosink
+fi
+exec gst-launch-1.0 "$@"

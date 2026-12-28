@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.projectmvisualizer.GstLaunch</id>
+  <name>gst-projectM Launch</name>
+  <summary>Visualize music with projectM and GStreamer</summary>
+  <developer id="org.projectmvisualizer">
+    <name>projectM</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LGPL-2.1-or-later</project_license>
+  <description>
+    <p>Turns audio into video using presets made for MilkDrop. Opened from the menu, it shows what the default audio input hears.</p>
+    <p>On the command line it takes a GStreamer pipeline, for example to turn a music file into a video. It comes without presets.</p>
+  </description>
+  <launchable type="desktop-id">org.projectmvisualizer.GstLaunch.desktop</launchable>
+  <url type="homepage">https://github.com/projectM-visualizer/gst-projectm</url>
+  <url type="bugtracker">https://github.com/projectM-visualizer/gst-projectm/issues</url>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>
