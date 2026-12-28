@@ -1,3 +1,14 @@
+## Installing a package
+
+The [releases](https://github.com/projectM-visualizer/gst-projectm/releases) have packages for Ubuntu and Fedora. They include projectM.
+
+```bash
+sudo apt install ./gstreamer1.0-projectm-static-gl_*.deb # Ubuntu
+sudo dnf install ./gstreamer1-projectm-static-gl-*.rpm # Fedora
+
+gst-inspect-1.0 projectm
+```
+
 ## Building on Linux
 
 ### Prerequisites

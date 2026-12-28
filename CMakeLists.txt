@@ -107,6 +107,18 @@ target_link_libraries(gstprojectm
         ${GLIB2_GOBJECT_LIBRARIES}
 )
 
+# Keep a static projectM to ourselves. The application may use another one.
+if(UNIX AND NOT APPLE)
+    target_link_options(gstprojectm PRIVATE LINKER:--exclude-libs,ALL)
+endif()
+
+include(GNUInstallDirs)
+if(WIN32)
+    install(FILES $<TARGET_FILE:gstprojectm> DESTINATION "${CMAKE_INSTALL_LIBDIR}/gstreamer-1.0")
+else()
+    install(TARGETS gstprojectm DESTINATION "${CMAKE_INSTALL_LIBDIR}/gstreamer-1.0")
+endif()
+include(Packaging)
 
 option(BUILD_TESTING "Build the tests (needs gstreamer-check)" OFF)
 if(BUILD_TESTING)

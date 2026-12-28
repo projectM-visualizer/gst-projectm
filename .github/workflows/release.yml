@@ -1,0 +1,192 @@
+name: Release
+
+# See docs/PACKAGING.md
+on:
+  push:
+    tags:
+      - "v*"
+
+  workflow_dispatch:
+
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - CMakeLists.txt
+      - cmake/**
+      - packaging/**
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # Without a tag this stays empty, and packages get the version in CMakeLists.txt
+      - name: Get Version From Tag
+        id: version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::$TAG isn't a version like v1.0.0 or v1.0.0-beta1"
+            exit 1
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Package for ${{ matrix.image }}
+    needs: version
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "ubuntu:26.04", "fedora:44", "fedora:45"]
+    env:
+      IMAGE: ${{ matrix.image }}
+      GSTPROJECTM_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build Package
+        run: |
+          mkdir dist
+          docker run --rm -e GSTPROJECTM_VERSION -v "$PWD:/source:ro" -v "$PWD/dist:/dist" "$IMAGE" /source/packaging/build-linux.sh /dist
+
+      - name: Test Package
+        run: docker run --rm -e GSTPROJECTM_VERSION -v "$PWD:/source:ro" "$IMAGE" /source/packaging/test-linux.sh "/source/dist/$(ls dist)"
+
+      - name: Get Artifact Name
+        id: artifact
+        run: echo "name=package-${IMAGE/:/-}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Package
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Package for Windows
+    needs: version
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GSTPROJECTM_VERSION: ${{ needs.version.outputs.version }}
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-cache,readwrite"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get ProjectM Commit
+        id: projectm
+        run: echo "commit=$(cat packaging/projectm-commit)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout ProjectM
+        uses: actions/checkout@v7
+        with:
+          repository: projectM-visualizer/projectm
+          ref: ${{ steps.projectm.outputs.commit }}
+          submodules: recursive
+          path: projectm
+
+      - name: Build ProjectM
+        run: |
+          cmake -A x64 -S projectm -B projectm-build -DCMAKE_INSTALL_PREFIX=projectm-install -DBUILD_SHARED_LIBS=OFF -DENABLE_PLAYLIST=ON -DENABLE_SYSTEM_GLM=OFF -DENABLE_SYSTEM_PROJECTM_EVAL=OFF
+          cmake --build projectm-build --config Release --parallel
+          cmake --install projectm-build --config Release
+
+      # The env context doesn't have the runner's own variables
+      - name: Get Image Version
+        id: image
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      # Building GStreamer takes long. The build-plugin job in build_windows.yml
+      # saves these.
+      - name: Restore vcpkg Packages
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ github.workspace }}/vcpkg-cache
+          key: vcpkg-build-plugin-${{ steps.image.outputs.version }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}
+          restore-keys: vcpkg-build-plugin-
+
+      - name: Build Package
+        run: |
+          mkdir -p vcpkg-cache
+          cmake -A x64 -S . -B plugin-build -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DCMAKE_PREFIX_PATH="$PWD/projectm-install" -DGSTPROJECTM_VERSION="$GSTPROJECTM_VERSION"
+          cmake --build plugin-build --config Release --parallel
+          "$(dirname "$(command -v cmake)")/cpack" --config plugin-build/CPackConfig.cmake -C Release -B dist
+
+      # The runner has no OpenGL 3, so this can only load the plugin
+      - name: Test Package
+        shell: pwsh
+        env:
+          GSTREAMER_VERSION: 1.26.11
+          GSTREAMER_SHA256: 31cbc21fa0950b5c1e79c80959b2799805cb05a7a35953a13a9f790776137605
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = "$Env:RUNNER_TEMP\gstreamer.msi"
+          Invoke-WebRequest "https://gstreamer.freedesktop.org/data/pkg/windows/$Env:GSTREAMER_VERSION/msvc/gstreamer-1.0-msvc-x86_64-$Env:GSTREAMER_VERSION.msi" -OutFile $installer
+          if ((Get-FileHash $installer).Hash -ne $Env:GSTREAMER_SHA256) { throw "Unexpected GStreamer installer" }
+          $process = Start-Process msiexec -Wait -PassThru -ArgumentList "/i", $installer, "/qn", "INSTALLDIR=C:\gstreamer"
+          if ($process.ExitCode -ne 0) { throw "Installing GStreamer failed with $($process.ExitCode)" }
+
+          Expand-Archive dist\*.zip "$Env:RUNNER_TEMP\package"
+          $plugin = Get-ChildItem "$Env:RUNNER_TEMP\package" -Recurse -Filter gstprojectm.dll
+          $inspect = Get-ChildItem C:\gstreamer -Recurse -Filter gst-inspect-1.0.exe
+          $Env:GST_PLUGIN_PATH = $plugin.DirectoryName
+          $info = & $inspect.FullName --no-colors projectm
+          if ($LASTEXITCODE -ne 0) { throw "GStreamer can't load the plugin" }
+          $info | Select-Object -First 20
+          if ($Env:GSTPROJECTM_VERSION -and -not ($info -match "Version\s+$([regex]::Escape($Env:GSTPROJECTM_VERSION))$")) { throw "Expected version $Env:GSTPROJECTM_VERSION" }
+
+      - name: Upload Package
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-windows
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Draft Release
+    needs: [version, linux, windows]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download Packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+
+      # Someone has to look at it and publish it
+      - name: Create Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          options=()
+          if [[ "$VERSION" == *-* ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$TAG" --draft --verify-tag --title "$VERSION" --generate-notes \
+            --notes "How to install the packages: [Linux](https://github.com/$GH_REPO/blob/$TAG/docs/LINUX.md), [Windows](https://github.com/$GH_REPO/blob/$TAG/docs/WINDOWS.md)" \
+            "${options[@]}" -- *

@@ -1,3 +1,15 @@
+## Installing a package
+
+The [releases](https://github.com/projectM-visualizer/gst-projectm/releases) have a zip file for x64. It includes projectM, but not GStreamer. Install the MSVC version of [GStreamer](https://gstreamer.freedesktop.org/download/) first.
+
+Copy `gstprojectm.dll` to `%USERPROFILE%\.gstreamer\1.0\plugins`, and let GStreamer know about that directory:
+
+```powershell
+[Environment]::SetEnvironmentVariable("GST_PLUGIN_PATH", "$Env:USERPROFILE\.gstreamer\1.0\plugins", "User")
+```
+
+Then `gst-inspect-1.0 projectm` shows the plugin in a new terminal.
+
 ## Building on Windows
 
 ### Prerequisites
