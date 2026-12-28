@@ -894,6 +894,66 @@ GST_START_TEST(test_frame_rate_above_sample_rate) {
 }
 GST_END_TEST;
 
+typedef struct {
+  GstDebugLevel level;
+  const gchar *text;
+  gint count;
+} Message;
+
+static void find_message(GstDebugCategory *category, GstDebugLevel level,
+                         const gchar *file, const gchar *function, gint line,
+                         GObject *object, GstDebugMessage *debug_message,
+                         gpointer data) {
+  Message *message = data;
+
+  if (level == message->level &&
+      g_str_equal(gst_debug_category_get_name(category), "projectm") &&
+      strstr(gst_debug_message_get(debug_message), message->text))
+    g_atomic_int_inc(&message->count);
+}
+
+static gint count_messages(const gchar *properties, GstDebugLevel level,
+                           const gchar *text) {
+  Message message = {.level = level, .text = text};
+
+  gst_debug_set_threshold_for_name("projectm", GST_LEVEL_INFO);
+  gst_debug_add_log_function(find_message, &message, NULL);
+  render(properties);
+  gst_debug_remove_log_function(find_message);
+  return g_atomic_int_get(&message.count);
+}
+
+GST_START_TEST(test_log_preset_switch) {
+  fail_unless_equals_int(count_messages("preset=" RED_PRESET, GST_LEVEL_INFO,
+                                        "Switched to preset 0: " RED_PRESET),
+                         1);
+}
+GST_END_TEST;
+
+/* projectM replaces the shader and only logs that */
+GST_START_TEST(test_log_broken_shader) {
+  gchar *path = g_build_filename(g_get_tmp_dir(), "projectm-XXXXXX.milk", NULL);
+  const gint fd = g_mkstemp(path);
+  gchar *properties = g_strdup_printf("preset=%s", path);
+
+  fail_unless(fd >= 0);
+  g_close(fd, NULL);
+  fail_unless(
+      g_file_set_contents(path,
+                          "MILKDROP_PRESET_VERSION=201\nPSVERSION=2\n"
+                          "PSVERSION_WARP=0\nPSVERSION_COMP=2\n[preset00]\n"
+                          "comp_1=`shader_body\ncomp_2=`{\n"
+                          "comp_3=`ret = does_not_exist;\ncomp_4=`}\n",
+                          -1, NULL));
+  const gint count = count_messages(properties, GST_LEVEL_WARNING, "");
+  g_remove(path);
+  g_free(properties);
+  g_free(path);
+
+  fail_unless(count > 0, "the broken shader was not logged");
+}
+GST_END_TEST;
+
 /* Too large for a texture. Must not hang or bring down the process. */
 GST_START_TEST(test_failed_render) {
   expect_error(SOURCE "projectm ! video/x-raw,width=40000,height=16,"
@@ -929,6 +989,8 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_change_preset_while_stopped);
   tcase_add_loop_test(tc, test_frame_rate, 0, G_N_ELEMENTS(frame_rates));
   tcase_add_test(tc, test_frame_rate_above_sample_rate);
+  tcase_add_test(tc, test_log_preset_switch);
+  tcase_add_test(tc, test_log_broken_shader);
   tcase_add_test(tc, test_failed_render);
   tcase_add_test(tc, test_last_frame_of_stream);
   tcase_add_test(tc, test_repeated_segment);

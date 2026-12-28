@@ -95,6 +95,12 @@ To utilize the plugin with the example, please install GStreamer
 gst-launch-1.0 audiotestsrc ! queue ! audioconvert ! projectm ! "video/x-raw,width=512,height=512,framerate=60/1" ! videoconvert ! xvimagesink sync=false
 ```
 
+Messages from projectM, such as problems with a preset, and the presets it switches to are part of GStreamer's debug output:
+
+```bash
+GST_DEBUG=projectm:INFO gst-launch-1.0 ...
+```
+
 ### Testing
 
 ```bash
