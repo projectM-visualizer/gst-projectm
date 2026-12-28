@@ -2,21 +2,27 @@
 
 The [releases](https://github.com/projectM-visualizer/gst-projectm/releases) have a package for macOS 11 or newer. It includes projectM and needs GStreamer 1.26.11 or newer, either from the [GStreamer website](https://gstreamer.freedesktop.org/download/) or from Homebrew.
 
-Copy the plugin to the other plugins of GStreamer. It doesn't work from another directory.
-
 ```bash
 tar xf gstprojectm-*-macos-static-gl.tar.gz
 cd gstprojectm-*-macos-static-gl
 
-# It isn't signed, so macOS blocks it if a browser downloaded it
+# It isn't signed by a registered developer, so macOS blocks it if a browser downloaded it
 xattr -dr com.apple.quarantine .
+```
 
-# GStreamer from Homebrew
-cp lib/gstreamer-1.0/libgstprojectm.dylib "$(brew --prefix)/lib/gstreamer-1.0/"
+For GStreamer from its website, copy the plugin to the other plugins. It doesn't work from another directory.
 
-# GStreamer from its website
+```bash
 sudo cp lib/gstreamer-1.0/libgstprojectm.dylib /Library/Frameworks/GStreamer.framework/Versions/1.0/lib/gstreamer-1.0/
+/Library/Frameworks/GStreamer.framework/Versions/1.0/bin/gst-inspect-1.0 projectm
+```
 
+For GStreamer from Homebrew, use a directory of your own. Homebrew deletes plugins in its directory when it upgrades GStreamer. Add the `export` line to `~/.zprofile` to keep the setting.
+
+```bash
+mkdir -p ~/.local/lib/gstreamer-1.0
+cp lib/gstreamer-1.0/libgstprojectm.dylib ~/.local/lib/gstreamer-1.0/
+export GST_PLUGIN_PATH="$HOME/.local/lib/gstreamer-1.0"
 gst-inspect-1.0 projectm
 ```
 

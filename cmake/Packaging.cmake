@@ -85,4 +85,12 @@ elseif(CPACK_GENERATOR STREQUAL "RPM")
         "/usr/${CMAKE_INSTALL_LIBDIR}/gstreamer-1.0" /usr/share/licenses)
 endif()
 
+# Changing the plugin while installing it can leave it without a valid signature,
+# which Apple processors need. This is one without an identity.
+if(APPLE)
+    install(CODE "execute_process(
+        COMMAND codesign --force --sign - \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/gstreamer-1.0/libgstprojectm.dylib\"
+        COMMAND_ERROR_IS_FATAL ANY)")
+endif()
+
 include(CPack)

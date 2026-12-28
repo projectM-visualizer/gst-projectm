@@ -116,9 +116,11 @@ include(GNUInstallDirs)
 if(WIN32)
     install(FILES $<TARGET_FILE:gstprojectm> DESTINATION "${CMAKE_INSTALL_LIBDIR}/gstreamer-1.0")
 else()
-    # The libraries of whichever GStreamer the plugin gets copied to
+    # The GStreamer the plugin gets copied to, or else the one from Homebrew, on
+    # Apple and on Intel processors
     if(APPLE)
-        set_target_properties(gstprojectm PROPERTIES INSTALL_RPATH "@loader_path/..")
+        set_target_properties(gstprojectm PROPERTIES
+            INSTALL_RPATH "@loader_path/..;/opt/homebrew/lib;/usr/local/lib")
     endif()
     install(TARGETS gstprojectm DESTINATION "${CMAKE_INSTALL_LIBDIR}/gstreamer-1.0")
 endif()
