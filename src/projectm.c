@@ -13,6 +13,61 @@
 GST_DEBUG_CATEGORY_STATIC(projectm_debug);
 #define GST_CAT_DEFAULT projectm_debug
 
+static void log_message(const char *message, projectm_log_level level,
+                        void *user_data) {
+  GstDebugLevel gst_level;
+
+  switch (level) {
+  case PROJECTM_LOG_LEVEL_TRACE:
+    gst_level = GST_LEVEL_TRACE;
+    break;
+  case PROJECTM_LOG_LEVEL_DEBUG:
+    gst_level = GST_LEVEL_DEBUG;
+    break;
+  case PROJECTM_LOG_LEVEL_WARN:
+    gst_level = GST_LEVEL_WARNING;
+    break;
+  case PROJECTM_LOG_LEVEL_ERROR:
+  case PROJECTM_LOG_LEVEL_FATAL:
+    gst_level = GST_LEVEL_ERROR;
+    break;
+  default:
+    gst_level = GST_LEVEL_INFO;
+    break;
+  }
+  GST_CAT_LEVEL_LOG(GST_CAT_DEFAULT, gst_level, NULL, "%s", message);
+}
+
+// Only for the GL thread, which makes all calls to projectM. The application
+// may use projectM as well, and have its own callback.
+static void forward_log_messages(void) {
+  const GstDebugLevel threshold =
+      gst_debug_category_get_threshold(GST_CAT_DEFAULT);
+  projectm_log_level level = PROJECTM_LOG_LEVEL_ERROR;
+
+  if (threshold >= GST_LEVEL_TRACE)
+    level = PROJECTM_LOG_LEVEL_TRACE;
+  else if (threshold >= GST_LEVEL_DEBUG)
+    level = PROJECTM_LOG_LEVEL_DEBUG;
+  else if (threshold >= GST_LEVEL_INFO)
+    level = PROJECTM_LOG_LEVEL_INFO;
+  else if (threshold >= GST_LEVEL_WARNING)
+    level = PROJECTM_LOG_LEVEL_WARN;
+
+  projectm_set_log_callback(log_message, true, NULL);
+  projectm_set_log_level(level, true);
+}
+
+static void log_preset_switch(bool is_hard_cut, unsigned int index,
+                              void *user_data) {
+  GstProjectM *plugin = user_data;
+  char *name = projectm_playlist_item(plugin->playlist, index);
+
+  GST_INFO_OBJECT(plugin, "Switched to preset %u: %s", index,
+                  GST_STR_NULL(name));
+  projectm_playlist_free_string(name);
+}
+
 // Rounded down, so that nothing takes a frame longer than asked
 static double round_duration(double seconds) {
   const guint64 steps = seconds * PROJECTM_TIME_STEPS;
@@ -26,6 +81,8 @@ projectm_handle projectm_init(GstProjectM *plugin) {
   GST_DEBUG_CATEGORY_INIT(projectm_debug, "projectm", 0, "ProjectM");
 
   GstAudioVisualizer *bscope = GST_AUDIO_VISUALIZER(plugin);
+
+  forward_log_messages();
 
   // Create ProjectM instance
   GST_DEBUG_OBJECT(plugin, "Creating projectM instance..");
@@ -47,8 +104,8 @@ projectm_handle projectm_init(GstProjectM *plugin) {
     playlist = projectm_playlist_create(handle);
     plugin->playlist = playlist;
     projectm_playlist_set_shuffle(playlist, plugin->shuffle_presets);
-    // projectm_playlist_set_preset_switched_event_callback(_playlist,
-    // &ProjectMWrapper::PresetSwitchedEvent, static_cast<void*>(this));
+    projectm_playlist_set_preset_switched_event_callback(
+        playlist, log_preset_switch, plugin);
   } else {
     GST_DEBUG_OBJECT(plugin, "Playlist disabled");
   }
