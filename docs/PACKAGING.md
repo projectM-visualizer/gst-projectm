@@ -1,6 +1,6 @@
 ## Packaging
 
-The [release workflow](../.github/workflows/release.yml) makes these packages. Each contains projectM, linked statically and built for desktop OpenGL. They are for x86_64.
+The [release workflow](../.github/workflows/release.yml) makes these packages. Each contains projectM, linked statically and built for desktop OpenGL. They are for x86_64, and the one for macOS is for Apple processors as well.
 
 | Package | For |
 | --- | --- |
@@ -8,6 +8,7 @@ The [release workflow](../.github/workflows/release.yml) makes these packages. E
 | `gstreamer1-projectm-static-gl-*.rpm` | Fedora 44 and 45 |
 | `gst-projectm-*-gl-x86_64.AppImage` | Linux with glibc 2.35 or newer, includes GStreamer |
 | `gst-projectm-*-gl-x86_64.flatpak` | Linux with Flatpak, uses GStreamer of the Freedesktop runtime |
+| `gstprojectm-*-macos-static-gl.tar.gz` | macOS 11 or newer, with GStreamer from its website or from Homebrew |
 | `gstprojectm-*-windows-x64-static-gl.zip` | Windows |
 
 ### Making a release
@@ -41,6 +42,8 @@ docker run --rm -v "$PWD:/source:ro" ubuntu:22.04 /source/packaging/test-bundle.
 docker run --rm --privileged -v "$PWD:/source:ro" -v "$PWD/dist:/dist" fedora:45 /source/packaging/build-flatpak.sh /dist
 docker run --rm --privileged -v "$PWD:/source:ro" fedora:45 /source/packaging/test-bundle.sh "/source/dist/FLATPAK"
 ```
+
+The package for macOS is built with `packaging/build-macos.sh`, and needs GStreamer and its development files from the [GStreamer website](https://gstreamer.freedesktop.org/download/).
 
 For another version of a distribution, add its image to the workflow. The names and versions of the packages come from `cmake/Packaging.cmake`.
 

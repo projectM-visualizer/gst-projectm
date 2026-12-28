@@ -121,6 +121,50 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  macos:
+    name: Package for macOS
+    needs: version
+    runs-on: macos-latest
+    env:
+      GSTPROJECTM_VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install GStreamer
+        env:
+          GSTREAMER_VERSION: 1.26.11
+          GSTREAMER_SHA256: bd6f3ad26126a6db726608f15622efaec383d672daa0a309775785d42c326f9c
+          GSTREAMER_DEVEL_SHA256: 5135a7bc87a75a512f0017aa52e9774d47a5d3eca380210b815d5dc0648bb7bf
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o gstreamer.pkg "https://gstreamer.freedesktop.org/data/pkg/osx/$GSTREAMER_VERSION/gstreamer-1.0-$GSTREAMER_VERSION-universal.pkg"
+          curl -fsSL -o gstreamer-devel.pkg "https://gstreamer.freedesktop.org/data/pkg/osx/$GSTREAMER_VERSION/gstreamer-1.0-devel-$GSTREAMER_VERSION-universal.pkg"
+          shasum -a 256 -c <<EOF
+          $GSTREAMER_SHA256  gstreamer.pkg
+          $GSTREAMER_DEVEL_SHA256  gstreamer-devel.pkg
+          EOF
+          sudo installer -pkg gstreamer.pkg -target /
+          sudo installer -pkg gstreamer-devel.pkg -target /
+
+      - name: Build Package
+        run: |
+          brew install ninja pkgconf
+          mkdir dist
+          packaging/build-macos.sh dist
+
+      # The runner has no OpenGL 3 either
+      - name: Test Package
+        run: |
+          brew install gstreamer
+          packaging/test-macos.sh dist/*.tar.gz
+
+      - name: Upload Package
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-macos
+          path: dist/*
+          if-no-files-found: error
+
   windows:
     name: Package for Windows
     needs: version
@@ -205,7 +249,7 @@ jobs:
 
   release:
     name: Draft Release
-    needs: [version, linux, bundle, windows]
+    needs: [version, linux, bundle, macos, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -234,5 +278,5 @@ jobs:
             options+=(--prerelease)
           fi
           gh release create "$TAG" --draft --verify-tag --title "$VERSION" --generate-notes \
-            --notes "How to install the packages: [Linux](https://github.com/$GH_REPO/blob/$TAG/docs/LINUX.md), [Windows](https://github.com/$GH_REPO/blob/$TAG/docs/WINDOWS.md)" \
+            --notes "How to install the packages: [Linux](https://github.com/$GH_REPO/blob/$TAG/docs/LINUX.md), [macOS](https://github.com/$GH_REPO/blob/$TAG/docs/OSX.md), [Windows](https://github.com/$GH_REPO/blob/$TAG/docs/WINDOWS.md)" \
             "${options[@]}" -- *
