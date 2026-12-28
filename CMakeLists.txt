@@ -23,6 +23,10 @@ foreach(function projectm_set_frame_time projectm_opengl_render_frame_fbo projec
 endforeach()
 unset(CMAKE_REQUIRED_LIBRARIES)
 
+# projectM supports either desktop OpenGL or OpenGL ES, chosen when it is built,
+# and has no way to ask for which.
+option(PROJECTM_GLES "projectM was built with ENABLE_GLES=ON" OFF)
+
 find_package(GStreamer REQUIRED COMPONENTS gstreamer-audio gstreamer-gl gstreamer-pbutils gstreamer-video)
 find_package(GLIB2 REQUIRED)
 
@@ -75,6 +79,10 @@ if(TARGET GLEW::glew OR TARGET GLEW::glew_s)
             PRIVATE
             USE_GLEW
     )
+endif()
+
+if(PROJECTM_GLES)
+    target_compile_definitions(gstprojectm PRIVATE PROJECTM_GLES)
 endif()
 
 target_link_libraries(gstprojectm

@@ -18,8 +18,15 @@ concurrency:
 
 jobs:
   build-projectm:
-    name: Build ProjectM
+    name: Build ProjectM (GLES ${{ matrix.gles }})
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - gles: "OFF"
+            suffix: ""
+          - gles: "ON"
+            suffix: "-gles"
     
     steps:
       - name: Checkout ProjectM
@@ -38,16 +45,16 @@ jobs:
         with:
           path: |
             ${{ github.workspace }}/install
-          key: install-${{ runner.os }}-projectm-${{ steps.git-hash.outputs.hash }}
+          key: install-${{ runner.os }}-projectm${{ matrix.suffix }}-${{ steps.git-hash.outputs.hash }}
 
       - name: Install Packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgl1-mesa-dev mesa-common-dev libsdl2-dev libglm-dev llvm-dev libgtest-dev ninja-build
+          sudo apt-get install -y libgl1-mesa-dev libgles-dev mesa-common-dev libsdl2-dev libglm-dev llvm-dev libgtest-dev ninja-build
         if: steps.cache-install.outputs.cache-hit != 'true'
 
       - name: Configure Build
-        run: cmake -G "Ninja" -S "${{ github.workspace }}" -B "${{ github.workspace }}/cmake-build" -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/install" -DCMAKE_VERBOSE_MAKEFILE=YES -DBUILD_SHARED_LIBS=ON -DENABLE_PLAYLIST=ON
+        run: cmake -G "Ninja" -S "${{ github.workspace }}" -B "${{ github.workspace }}/cmake-build" -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/install" -DCMAKE_VERBOSE_MAKEFILE=YES -DBUILD_SHARED_LIBS=ON -DENABLE_PLAYLIST=ON -DENABLE_GLES=${{ matrix.gles }}
         if: steps.cache-install.outputs.cache-hit != 'true'
 
       - name: Build Release
@@ -62,7 +69,7 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-            name: projectm-linux-shared-latest
+            name: projectm-linux-shared${{ matrix.suffix }}-latest
             path: install/*
 
   sanitizers:
@@ -91,9 +98,16 @@ jobs:
           projectM4Playlist_DIR: "${{ github.workspace }}/artifacts/lib/cmake/projectM4Playlist"
 
   build-plugin:
-    name: Build GST Plugin ProjectM
+    name: Build GST Plugin ProjectM (GLES ${{ matrix.gles }})
     needs: build-projectm
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - gles: "OFF"
+            suffix: ""
+          - gles: "ON"
+            suffix: "-gles"
 
     steps:
       - uses: actions/checkout@v4
@@ -103,7 +117,7 @@ jobs:
       - name: Download Artifact
         uses: actions/download-artifact@v4
         with:
-          name: projectm-linux-shared-latest
+          name: projectm-linux-shared${{ matrix.suffix }}-latest
           path: artifacts
 
       - name: Install Packages
@@ -111,7 +125,7 @@ jobs:
           ./setup.sh --auto
 
       - name: Configure Build
-        run: cmake -G "Ninja" -S "${{ github.workspace }}" -B "${{ github.workspace }}/cmake-build" -DCMAKE_VERBOSE_MAKEFILE=YES -DprojectM4_DIR="artifacts/lib/cmake/projectM4" -DBUILD_TESTING=ON
+        run: cmake -G "Ninja" -S "${{ github.workspace }}" -B "${{ github.workspace }}/cmake-build" -DCMAKE_VERBOSE_MAKEFILE=YES -DprojectM4_DIR="artifacts/lib/cmake/projectM4" -DBUILD_TESTING=ON -DPROJECTM_GLES=${{ matrix.gles }}
         env:
           projectM4Playlist_DIR: "${{ github.workspace }}/artifacts/lib/cmake/projectM4Playlist"
 
@@ -132,5 +146,5 @@ jobs:
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-            name: gst-projectm-linux-latest
+            name: gst-projectm-linux${{ matrix.suffix }}-latest
             path: ${{ github.workspace }}/cmake-build/libgstprojectm.so
