@@ -25,7 +25,7 @@ const gchar *get_audio_sink_cap(unsigned int type) {
                       "layout = (string) interleaved, "
                       "channels = (int) { 2 }, "
                       "rate = (int) { 44100 }, "
-                      "channel-mask = (bitmask) { 0x0003 }";
+                      "channel-mask = (bitmask) 0x0003";
     break;
   default:
     format = NULL;
