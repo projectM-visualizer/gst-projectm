@@ -2,6 +2,7 @@
 #include "config.h"
 #endif
 
+#include <gst/gl/gl.h>
 #include <gst/gst.h>
 
 #include <projectM-4/playlist.h>
@@ -68,6 +69,15 @@ static void log_preset_switch(bool is_hard_cut, unsigned int index,
   projectm_playlist_free_string(name);
 }
 
+// projectM keeps this for as long as the process runs, and uses it for all
+// instances. The context of the first one may be gone by then, so this looks
+// for the one that is in use now.
+static void *get_gl_function(const char *name, void *user_data) {
+  GstGLContext *context = gst_gl_context_get_current();
+
+  return context ? gst_gl_context_get_proc_address(context, name) : NULL;
+}
+
 // Rounded down, so that nothing takes a frame longer than asked
 static double round_duration(double seconds) {
   const guint64 steps = seconds * PROJECTM_TIME_STEPS;
@@ -86,7 +96,7 @@ projectm_handle projectm_init(GstProjectM *plugin) {
 
   // Create ProjectM instance
   GST_DEBUG_OBJECT(plugin, "Creating projectM instance..");
-  handle = projectm_create();
+  handle = projectm_create_with_opengl_load_proc(get_gl_function, NULL);
 
   if (!handle) {
     GST_DEBUG_OBJECT(

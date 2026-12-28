@@ -14,7 +14,7 @@ find_package(projectM4 4.1.0 REQUIRED Playlist)
 # call themselves 4.1. Without them the plugin would fail to build or to load.
 # This links as C++, which a static projectM needs.
 set(CMAKE_REQUIRED_LIBRARIES libprojectM::projectM)
-foreach(function projectm_set_frame_time projectm_opengl_render_frame_fbo projectm_set_log_callback)
+foreach(function projectm_set_frame_time projectm_opengl_render_frame_fbo projectm_set_log_callback projectm_create_with_opengl_load_proc)
     check_cxx_symbol_exists(${function} "projectM-4/projectM.h" HAVE_${function})
     if(NOT HAVE_${function})
         unset(HAVE_${function} CACHE) # look again after an upgrade
