@@ -641,7 +641,7 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
     if (!ensure_nv12(plugin, glFunctions))
       return FALSE;
     draw_nv12(plugin, glFunctions, video);
-    return result;
+    return gl_error_handler(glav->context, plugin) && result;
   }
 
   // OpenGL returns the bottom row first, GStreamer expects the top row
@@ -661,6 +661,7 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
                             (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(video, 0));
   }
 
+  result = gl_error_handler(glav->context, plugin) && result;
   gst_buffer_unmap(audio, &audioMap);
 
   // GST_DEBUG_OBJECT(plugin, "Video Data: %d %d\n",
