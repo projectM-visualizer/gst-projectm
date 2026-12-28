@@ -58,8 +58,9 @@
 GST_DEBUG_CATEGORY_STATIC(GST_CAT_DEFAULT);
 
 struct _GstGLBaseAudioVisualizerPrivate {
-  GstBufferPool *pool;  /* of GL memory, NULL if the frames are downloaded */
-  gint64 earliest_time; /* frames before this running time are late */
+  GstBufferPool *pool;    /* of GL memory, NULL if the frames are downloaded */
+  gboolean pool_outdated; /* it belongs to a context that's gone */
+  gint64 earliest_time;   /* frames before this running time are late */
   GstClockTime frame_duration;
   guint64 dropped;
   GstGLContext *other_context;
@@ -265,7 +266,8 @@ static void gst_gl_base_audio_visualizer_set_context(GstElement *element,
     if (old_display != new_display) {
       /* projectM's objects belong to the old context */
       gst_gl_base_audio_visualizer_stop(glav);
-      /* render() gets a context for the new display */
+      /* render() gets a context for the new display, and notices that the pool
+       * is for another one */
     }
   }
   gst_clear_object(&old_display);
@@ -403,9 +405,9 @@ gst_gl_base_audio_visualizer_push_gl_frame(GstGLBaseAudioVisualizer *glav,
   frame.info = scope->vinfo;
   frame.buffer = buffer;
   gst_gl_base_audio_visualizer_render(scope, audio, &frame);
-  if (!glav->priv->gl_result) {
+  if (glav->priv->pool_outdated || !glav->priv->gl_result) {
     gst_buffer_unref(buffer);
-    return GST_FLOW_ERROR;
+    return glav->priv->pool_outdated ? GST_FLOW_OK : GST_FLOW_ERROR;
   }
   return gst_pad_push(srcpad, buffer);
 }
@@ -489,6 +491,15 @@ gst_gl_base_audio_visualizer_peer_caps(GstPad *pad, GstPadProbeInfo *info,
   return GST_PAD_PROBE_OK;
 }
 
+/* An empty buffer only negotiates the output format */
+static GstFlowReturn
+gst_gl_base_audio_visualizer_negotiate(GstGLBaseAudioVisualizer *glav,
+                                       GstPad *pad) {
+  GstBuffer *empty = gst_buffer_new();
+  GST_BUFFER_FLAG_SET(empty, GST_BUFFER_FLAG_DISCONT);
+  return glav->priv->parent_chain(pad, GST_OBJECT(glav), empty);
+}
+
 /* Renders the frames covered by the queued audio. With drain set, the rest is
  * padded with silence instead of waiting for more.
  *
@@ -508,10 +519,7 @@ gst_gl_base_audio_visualizer_render_queued(GstGLBaseAudioVisualizer *glav,
   while (ret == GST_FLOW_OK && gst_adapter_available(adapter) > 0) {
     if (gst_pad_needs_reconfigure(srcpad) ||
         GST_VIDEO_INFO_FPS_N(&scope->vinfo) == 0) {
-      /* An empty buffer only negotiates the output format */
-      GstBuffer *empty = gst_buffer_new();
-      GST_BUFFER_FLAG_SET(empty, GST_BUFFER_FLAG_DISCONT);
-      ret = glav->priv->parent_chain(pad, GST_OBJECT(glav), empty);
+      ret = gst_gl_base_audio_visualizer_negotiate(glav, pad);
       if (ret != GST_FLOW_OK)
         break;
       if (GST_VIDEO_INFO_FPS_N(&scope->vinfo) == 0)
@@ -558,12 +566,21 @@ gst_gl_base_audio_visualizer_render_queued(GstGLBaseAudioVisualizer *glav,
     gst_adapter_flush(adapter, MIN(advance, available));
     glav->priv->frame_index++;
 
-    if (glav->priv->pool) {
+    while (glav->priv->pool) {
       ret = gst_gl_base_audio_visualizer_push_gl_frame(glav, srcpad, buffer);
-      gst_buffer_unref(buffer);
-    } else {
-      ret = glav->priv->parent_chain(pad, GST_OBJECT(glav), buffer);
+      if (!glav->priv->pool_outdated)
+        break;
+      /* The display changed. This may also switch to system memory. */
+      glav->priv->pool_outdated = FALSE;
+      gst_pad_mark_reconfigure(srcpad);
+      ret = gst_gl_base_audio_visualizer_negotiate(glav, pad);
+      if (ret != GST_FLOW_OK)
+        break;
     }
+    if (glav->priv->pool || ret != GST_FLOW_OK)
+      gst_buffer_unref(buffer);
+    else
+      ret = glav->priv->parent_chain(pad, GST_OBJECT(glav), buffer);
     if (!glav->priv->gl_result) {
       glav->priv->gl_result = TRUE;
       ret = GST_FLOW_ERROR;
@@ -686,6 +703,15 @@ static gboolean gst_gl_base_audio_visualizer_render(GstAudioVisualizer *bscope,
       !gst_gl_base_audio_visualizer_find_gl_context_unlocked(glav)) {
     g_rec_mutex_unlock(&glav->priv->context_lock);
     glav->priv->gl_result = FALSE;
+    return TRUE;
+  }
+
+  if (glav->priv->pool &&
+      GST_GL_BUFFER_POOL(glav->priv->pool)->context != glav->context) {
+    /* Its textures don't exist in this context. render_queued negotiates and
+     * renders the frame again. */
+    g_rec_mutex_unlock(&glav->priv->context_lock);
+    glav->priv->pool_outdated = TRUE;
     return TRUE;
   }
 

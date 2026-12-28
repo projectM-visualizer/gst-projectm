@@ -315,26 +315,6 @@ GST_START_TEST(test_gl_memory_not_shared) {
 }
 GST_END_TEST;
 
-/* With EGL, glimagesink makes an OpenGL ES context before projectM is asked.
- * Frames go through system memory then. */
-GST_START_TEST(test_glimagesink_egl) {
-  GstElementFactory *factory = gst_element_factory_find("glimagesink");
-  GstElement *pipeline;
-
-  if (!factory) {
-    g_print("Skipping, glimagesink isn't installed\n");
-    return;
-  }
-  gst_object_unref(factory);
-
-  g_setenv("GST_GL_PLATFORM", "egl", TRUE);
-  g_setenv("GST_GL_WINDOW", "surfaceless", TRUE);
-  pipeline = create_pipeline(SOURCE "projectm ! glimagesink sync=false");
-  play_until_eos(pipeline);
-  gst_object_unref(pipeline);
-}
-GST_END_TEST;
-
 /* Says once that a frame was 200 ms late */
 static void report_late(GstElement *sink, GstBuffer *buffer, GstPad *pad,
                         gpointer data) {
@@ -852,6 +832,45 @@ GST_START_TEST(test_change_display_while_playing) {
 }
 GST_END_TEST;
 
+/* Mapping downloads the texture in the context that it belongs to */
+static void count_other_gl_frames(GstElement *sink, GstBuffer *buffer,
+                                  GstPad *pad, gpointer data) {
+  guint *frames = data; /* all, not red */
+  GstMapInfo map;
+
+  fail_unless(gst_is_gl_memory(gst_buffer_peek_memory(buffer, 0)));
+  gst_buffer_map(buffer, &map, GST_MAP_READ);
+  frames[0]++;
+  if (map.data[(HEIGHT / 2 * WIDTH + WIDTH / 8) * 4] <= 128)
+    frames[1]++;
+  gst_buffer_unmap(buffer, &map);
+}
+
+GST_START_TEST(test_change_display_gl_memory) {
+  GstElement *pipeline = create_pipeline(
+      "audiotestsrc is-live=true num-buffers=100 ! audioconvert ! "
+      "projectm name=visualizer preset=" RED_PRESET " ! "
+      "video/x-raw(memory:GLMemory),format=RGBA,width=64,height=48,"
+      "framerate=30/1 ! fakesink sync=false signal-handoffs=true name=out");
+  GstElement *visualizer = gst_bin_get_by_name(GST_BIN(pipeline), "visualizer");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  guint frames[2] = {0};
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(count_other_gl_frames), frames);
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  for (gint i = 0; i < 40; i++) {
+    g_usleep(20000);
+    set_new_gl_display(visualizer);
+  }
+  play_until_eos(pipeline);
+  fail_unless(frames[0] > 60, "only %u frames", frames[0]);
+  fail_unless_equals_int(frames[1], 0);
+  gst_object_unref(sink);
+  gst_object_unref(visualizer);
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
 /* Must not start projectM before the properties are set */
 GST_START_TEST(test_set_display_twice) {
   GstElement *pipeline =
@@ -913,6 +932,21 @@ GST_START_TEST(test_egl_window) {
         create_pipeline(SOURCE "projectm preset=" RED_PRESET
                                " ! video/x-raw,width=64,height=48 ! "
                                "glimagesink sync=false");
+    play_until_eos(pipeline);
+    gst_object_unref(pipeline);
+  }
+  gst_clear_object(&window);
+}
+GST_END_TEST;
+
+/* The same, but nothing asks for system memory. It has to be used anyway. */
+GST_START_TEST(test_glimagesink_egl) {
+  GstElement *window = gst_element_factory_make("glimagesink", NULL);
+
+  g_setenv("GST_GL_WINDOW", "surfaceless", TRUE);
+  if (window && use_egl()) {
+    GstElement *pipeline =
+        create_pipeline(SOURCE "projectm ! glimagesink sync=false");
     play_until_eos(pipeline);
     gst_object_unref(pipeline);
   }
@@ -1102,7 +1136,6 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_orientation);
   tcase_add_loop_test(tc, test_gl_memory, 0, G_N_ELEMENTS(gl_formats));
   tcase_add_test(tc, test_gl_memory_not_shared);
-  tcase_add_test(tc, test_glimagesink_egl);
   tcase_add_test(tc, test_late_frames);
   tcase_add_test(tc, test_directory_order);
   tcase_add_test(tc, test_no_soft_cut);
@@ -1127,10 +1160,12 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_repeated_segment);
   tcase_add_test(tc, test_change_display);
   tcase_add_test(tc, test_change_display_while_playing);
+  tcase_add_test(tc, test_change_display_gl_memory);
   tcase_add_test(tc, test_set_display_twice);
 #ifdef __linux__
   tcase_add_test(tc, test_egl);
   tcase_add_test(tc, test_egl_window);
+  tcase_add_test(tc, test_glimagesink_egl);
 #endif
   return s;
 }
