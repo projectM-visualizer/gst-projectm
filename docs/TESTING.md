@@ -17,6 +17,12 @@ The tests load the plugin from the build directory, so it doesn't need to be ins
 
 `render` runs under `xvfb-run` if it is installed, which works on machines without a display or GPU. Skip it with `ctest -LE gl`, or don't build it with `-DTEST_RENDERING=OFF`.
 
+To look for memory errors, leaks and undefined behavior, run the tests with AddressSanitizer and UndefinedBehaviorSanitizer. This needs GCC and Linux:
+
+```bash
+./test/sanitizers.sh build-sanitizers
+```
+
 To run a single test case, or debug one without the per-test process:
 
 ```bash
