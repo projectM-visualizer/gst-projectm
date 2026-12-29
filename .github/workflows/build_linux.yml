@@ -9,6 +9,9 @@ on:
 
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -61,6 +64,31 @@ jobs:
         with:
             name: projectm-linux-shared-latest
             path: install/*
+
+  sanitizers:
+    name: Test with ASan and UBSan
+    needs: build-projectm
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: projectm-linux-shared-latest
+          path: artifacts
+
+      - name: Install Packages
+        run: |
+          ./setup.sh --auto
+          sudo apt-get install -y xvfb libgl1-mesa-dri
+
+      - name: Run Tests
+        run: ./test/sanitizers.sh cmake-build -G Ninja -DprojectM4_DIR="${{ github.workspace }}/artifacts/lib/cmake/projectM4"
+        env:
+          projectM4Playlist_DIR: "${{ github.workspace }}/artifacts/lib/cmake/projectM4Playlist"
 
   build-plugin:
     name: Build GST Plugin ProjectM
