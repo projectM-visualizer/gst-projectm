@@ -448,7 +448,9 @@ static gboolean has_foreign_context(GstGLBaseAudioVisualizer *glav) {
     if (glav->context)
       result = !gst_gl_context_can_share(other, glav->context);
     else
+      /* As in _find_local_gl_context_unlocked(), or it won't be used */
       result =
+          other->display != glav->display ||
           !(gst_gl_context_get_gl_api(other) &
             GST_GL_BASE_AUDIO_VISUALIZER_GET_CLASS(glav)->supported_gl_api);
     g_rec_mutex_unlock(&glav->priv->context_lock);

@@ -871,6 +871,89 @@ GST_START_TEST(test_change_display_gl_memory) {
 }
 GST_END_TEST;
 
+typedef struct {
+  GstElement *visualizer;
+  GstGLContext *context; /* what the sink stays with */
+  guint gl_frames, system_frames, broken;
+} KeptContext;
+
+/* Answers for a sink that prefers GL memory, and has its own context later */
+static GstPadProbeReturn answer_as_gl_sink(GstPad *pad, GstPadProbeInfo *info,
+                                           gpointer data) {
+  KeptContext *kept = data;
+  GstQuery *query = GST_PAD_PROBE_INFO_QUERY(info);
+  const gchar *type;
+
+  if (GST_QUERY_TYPE(query) == GST_QUERY_CAPS) {
+    GstCaps *caps = gst_caps_from_string(
+        "video/x-raw(memory:GLMemory),format=RGBA,width=64,height=48,"
+        "framerate=30/1,texture-target=2D;"
+        "video/x-raw(memory:GLMemory),format=NV12,width=64,height=48,"
+        "framerate=30/1,texture-target=2D;"
+        "video/x-raw,format=ABGR,width=64,height=48,framerate=30/1");
+    gst_query_set_caps_result(query, caps);
+    gst_caps_unref(caps);
+    return GST_PAD_PROBE_HANDLED;
+  }
+  if (GST_QUERY_TYPE(query) == GST_QUERY_CONTEXT && kept->context &&
+      gst_query_parse_context_type(query, &type) &&
+      strcmp(type, "gst.gl.local_context") == 0) {
+    GstContext *context = gst_context_new(type, FALSE);
+    gst_structure_set(gst_context_writable_structure(context), "context",
+                      GST_TYPE_GL_CONTEXT, kept->context, NULL);
+    gst_query_set_context(query, context);
+    gst_context_unref(context);
+    return GST_PAD_PROBE_HANDLED;
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+static void change_display_and_caps(GstElement *sink, GstBuffer *buffer,
+                                    GstPad *pad, gpointer data) {
+  KeptContext *kept = data;
+  GstCaps *caps = gst_pad_get_current_caps(pad);
+  const gboolean gl_memory = gst_caps_features_contains(
+      gst_caps_get_features(caps, 0), GST_CAPS_FEATURE_MEMORY_GL_MEMORY);
+
+  gst_caps_unref(caps);
+  if (!gl_memory) {
+    kept->system_frames++;
+    kept->broken += !frame_is_red(buffer);
+  } else if (++kept->gl_frames == 5) {
+    GstMemory *memory = gst_buffer_peek_memory(buffer, 0);
+    kept->context = gst_object_ref(GST_GL_BASE_MEMORY_CAST(memory)->context);
+    set_new_gl_display(kept->visualizer);
+    gst_pad_push_event(pad, gst_event_new_reconfigure());
+  }
+}
+
+/* The caps are negotiated before there is a context for the new display */
+GST_START_TEST(test_change_display_and_caps) {
+  GstElement *pipeline =
+      create_pipeline(SOURCE "projectm name=visualizer preset=" RED_PRESET
+                             " ! fakesink sync=false signal-handoffs=true "
+                             "name=out");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstPad *pad = gst_element_get_static_pad(sink, "sink");
+  KeptContext kept = {0};
+
+  kept.visualizer = gst_bin_get_by_name(GST_BIN(pipeline), "visualizer");
+  gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM, answer_as_gl_sink,
+                    &kept, NULL);
+  g_signal_connect(sink, "handoff", G_CALLBACK(change_display_and_caps), &kept);
+  play_until_eos(pipeline);
+  fail_unless_equals_int(kept.gl_frames, 5);
+  fail_unless(kept.system_frames > 0);
+  fail_unless_equals_int(kept.broken, 0);
+
+  gst_object_unref(pad);
+  gst_object_unref(sink);
+  gst_object_unref(kept.visualizer);
+  gst_object_unref(pipeline);
+  gst_clear_object(&kept.context);
+}
+GST_END_TEST;
+
 /* Must not start projectM before the properties are set */
 GST_START_TEST(test_set_display_twice) {
   GstElement *pipeline =
@@ -1161,6 +1244,7 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_change_display);
   tcase_add_test(tc, test_change_display_while_playing);
   tcase_add_test(tc, test_change_display_gl_memory);
+  tcase_add_test(tc, test_change_display_and_caps);
   tcase_add_test(tc, test_set_display_twice);
 #ifdef __linux__
   tcase_add_test(tc, test_egl);
