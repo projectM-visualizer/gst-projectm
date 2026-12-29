@@ -24,6 +24,8 @@ GST_CHECKS=test_restart ctest --test-dir build -R render --output-on-failure
 CK_FORK=no GST_CHECKS=test_restart GST_PLUGIN_PATH=build gdb build/test/test_render
 ```
 
+CI runs the tests on Linux and, without `render`, on macOS. On Windows it only loads the plugin with `gst-inspect-1.0`, because vcpkg's GStreamer comes without gstcheck.
+
 ### Adding a test
 
 Add a `GST_START_TEST` to one of the files above and register it in the suite at the bottom of the file. For a new file `test/unit/test_foo.c`, add `add_plugin_test(foo)` to `test/CMakeLists.txt`, or `add_plugin_test(foo GL)` if it renders.

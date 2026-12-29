@@ -9,6 +9,9 @@ on:
 
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -17,6 +20,7 @@ jobs:
   build-projectm:
     name: Build ProjectM
     runs-on: windows-latest
+    timeout-minutes: 60
 
     env:
       VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-cache,readwrite"
@@ -74,6 +78,7 @@ jobs:
     name: Build GST Plugin ProjectM
     needs: build-projectm
     runs-on: windows-latest
+    timeout-minutes: 60
 
     env:
       VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-cache,readwrite"
@@ -116,20 +121,16 @@ jobs:
           key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Build Release
-        id: build
         run: cmake --build "${{ github.workspace }}/cmake-build" --config "Release" --parallel
 
-      # - name: Install Chocolatey
-      #   uses: crazy-max/ghaction-chocolatey@v3
-      #   with:
-      #     args: install gstreamer --no-progress
-      #   if: steps.build.outputs.return-code == 0
-
-      # - name: Test
-      #   run: |
-      #     set GST_PLUGIN_PATH="${{ github.workspace }}/cmake-build/Release"
-      #     gst-inspect-1.0 projectm
-      #   if: steps.build.outputs.return-code == 0
+      # vcpkg's GStreamer has no gstreamer-check, which the tests need, so this
+      # only checks that the plugin loads and the element can be created.
+      - name: Test
+        run: |
+          $vcpkg = "${{ github.workspace }}\cmake-build\vcpkg_installed\x64-windows"
+          $Env:PATH = "${{ github.workspace }}\artifacts\bin;$vcpkg\bin;$Env:PATH"
+          $Env:GST_PLUGIN_PATH = "${{ github.workspace }}\cmake-build\Release"
+          & "$vcpkg\tools\gstreamer\gst-inspect-1.0.exe" projectm
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
