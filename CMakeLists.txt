@@ -11,10 +11,10 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 find_package(projectM4 4.1.0 REQUIRED Playlist)
 
 # These came with projectM 4.2, but development builds before the release still
-# call themselves 4.1. Without them the plugin would build and then fail to load.
+# call themselves 4.1. Without them the plugin would fail to build or to load.
 # This links as C++, which a static projectM needs.
 set(CMAKE_REQUIRED_LIBRARIES libprojectM::projectM)
-foreach(function projectm_set_frame_time projectm_opengl_render_frame_fbo)
+foreach(function projectm_set_frame_time projectm_opengl_render_frame_fbo projectm_set_log_callback)
     check_cxx_symbol_exists(${function} "projectM-4/projectM.h" HAVE_${function})
     if(NOT HAVE_${function})
         unset(HAVE_${function} CACHE) # look again after an upgrade
