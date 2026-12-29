@@ -186,6 +186,175 @@ GST_START_TEST(test_orientation) {
 }
 GST_END_TEST;
 
+/* Renders without a copy in system memory and downloads the last frame */
+static GstBuffer *render_gl_memory(const gchar *preset, const gchar *format) {
+  gchar *description = g_strdup_printf(
+      SOURCE "projectm preset=%s ! "
+             "video/x-raw(memory:GLMemory),format=%s,width=64,height=48,"
+             "framerate=30/1 ! gldownload ! video/x-raw,format=%s ! "
+             "fakesink sync=false signal-handoffs=true name=out",
+      preset, format, format);
+  GstElement *pipeline = create_pipeline(description);
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstBuffer *last = NULL;
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(grab_frame), &last);
+  play_until_eos(pipeline);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+  g_free(description);
+
+  fail_unless(last != NULL, "no frames rendered");
+  return last;
+}
+
+/* Bytes of a red frame. Small frames are BT.601 in NV12. */
+static const struct {
+  const gchar *format;
+  gsize size;
+  gint planes;
+  guint8 first[4], second[2];
+} gl_formats[] = {
+    {"RGBA", WIDTH *HEIGHT * 4, 1, {255, 0, 0, 255}, {0}},
+    {"NV12", WIDTH *HEIGHT * 3 / 2, 2, {81, 81, 81, 81}, {90, 240}},
+};
+
+GST_START_TEST(test_gl_memory) {
+  const gchar *format = gl_formats[__i__].format;
+  const gint row = WIDTH * (gl_formats[__i__].planes == 1 ? 4 : 1);
+  GstElementFactory *factory = gst_element_factory_find("gldownload");
+  GstBuffer *frame;
+  GstMapInfo map;
+
+  if (!factory) {
+    g_print("Skipping %s, gldownload isn't installed\n", format);
+    return;
+  }
+  gst_object_unref(factory);
+
+  frame = render_gl_memory(FIXTURES_DIR "/shader/composite-red.milk", format);
+  gst_buffer_map(frame, &map, GST_MAP_READ);
+  fail_unless_equals_int(map.size, gl_formats[__i__].size);
+  for (gsize i = 0; i < map.size; i++) {
+    const guint8 expected = i < (gsize)row * HEIGHT
+                                ? gl_formats[__i__].first[i % 4]
+                                : gl_formats[__i__].second[i % 2];
+    fail_unless(ABS(map.data[i] - expected) <= 1, "%s: byte %d is %d, not %d",
+                format, (gint)i, map.data[i], expected);
+  }
+  gst_buffer_unmap(frame, &map);
+  gst_buffer_unref(frame);
+
+  /* The top quarter is red, the rest is black */
+  frame = render_gl_memory(FIXTURES_DIR "/../presets/top-red.milk", format);
+  gst_buffer_map(frame, &map, GST_MAP_READ);
+  fail_unless(map.data[row * 2 + row / 2] > 60, "%s is upside down", format);
+  fail_unless(map.data[row * (HEIGHT - 3) + row / 2] < 30, "%s is upside down",
+              format);
+  if (gl_formats[__i__].planes == 2) {
+    const guint8 *color = map.data + row * HEIGHT;
+    fail_unless(color[row * 2 + 1] > 200, "color is upside down");
+    fail_unless(color[row * (HEIGHT / 2 - 3) + 1] < 140,
+                "color is upside down");
+  }
+  gst_buffer_unmap(frame, &map);
+  gst_buffer_unref(frame);
+}
+GST_END_TEST;
+
+/* Answers for an element whose OpenGL context shares nothing with others */
+static GstPadProbeReturn offer_foreign_pool(GstPad *pad, GstPadProbeInfo *info,
+                                            gpointer data) {
+  GstQuery *query = GST_PAD_PROBE_INFO_QUERY(info);
+
+  if (GST_QUERY_TYPE(query) != GST_QUERY_ALLOCATION)
+    return GST_PAD_PROBE_OK;
+  gst_query_add_allocation_pool(query, data, WIDTH * HEIGHT * 4, 0, 0);
+  return GST_PAD_PROBE_HANDLED;
+}
+
+/* Would show other textures, usually black ones, so it has to be an error */
+GST_START_TEST(test_gl_memory_not_shared) {
+  GstGLDisplay *display = gst_gl_display_new();
+  GstGLContext *context = gst_gl_context_new(display);
+  GstElement *pipeline = create_pipeline(
+      SOURCE "projectm ! video/x-raw(memory:GLMemory),format=RGBA,width=64,"
+             "height=48,framerate=30/1 ! fakesink sync=false name=out");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstPad *pad = gst_element_get_static_pad(sink, "sink");
+  GstBus *bus = gst_element_get_bus(pipeline);
+  GstBufferPool *pool;
+  GstMessage *msg;
+  GError *error = NULL;
+
+  fail_unless(gst_gl_context_create(context, NULL, &error), "%s",
+              error ? error->message : "");
+  pool = gst_gl_buffer_pool_new(context);
+  gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM,
+                    offer_foreign_pool, pool, NULL);
+
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  msg = gst_bus_timed_pop_filtered(bus, 30 * GST_SECOND,
+                                   GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+  fail_unless(msg != NULL, "pipeline did not finish");
+  fail_unless_equals_int(GST_MESSAGE_TYPE(msg), GST_MESSAGE_ERROR);
+  gst_message_parse_error(msg, &error, NULL);
+  fail_unless(strstr(error->message, "can't share textures") != NULL, "%s",
+              error->message);
+
+  g_error_free(error);
+  gst_message_unref(msg);
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(bus);
+  gst_object_unref(pad);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+  gst_object_unref(pool);
+  gst_object_unref(context);
+  gst_object_unref(display);
+}
+GST_END_TEST;
+
+/* Says once that a frame was 200 ms late */
+static void report_late(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                        gpointer data) {
+  guint *frames = data;
+
+  if (++*frames == 5)
+    gst_pad_push_event(pad, gst_event_new_qos(GST_QOS_TYPE_UNDERFLOW, 0.5,
+                                              200 * GST_MSECOND,
+                                              GST_BUFFER_PTS(buffer)));
+}
+
+/* Late frames are skipped in the same way in both kinds of memory */
+GST_START_TEST(test_late_frames) {
+  static const gchar *const caps[] = {
+      "video/x-raw,format=ABGR",
+      "video/x-raw(memory:GLMemory),format=RGBA",
+  };
+  guint frames[2] = {0};
+
+  for (guint i = 0; i < 2; i++) {
+    gchar *description = g_strdup_printf(
+        "audiotestsrc wave=silence num-buffers=60 ! audioconvert ! projectm ! "
+        "%s,width=64,height=48,framerate=30/1 ! "
+        "fakesink sync=false qos=false signal-handoffs=true name=out",
+        caps[i]);
+    GstElement *pipeline = create_pipeline(description);
+    GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+
+    g_signal_connect(sink, "handoff", G_CALLBACK(report_late), &frames[i]);
+    play_until_eos(pipeline);
+    gst_object_unref(sink);
+    gst_object_unref(pipeline);
+    g_free(description);
+  }
+  /* 60 buffers of 1024 samples would be about 42 frames */
+  fail_unless(frames[0] < 40, "no frames were skipped");
+  fail_unless_equals_int(frames[0], frames[1]);
+}
+GST_END_TEST;
+
 /* Without shuffling, directories play in alphabetical order */
 GST_START_TEST(test_directory_order) {
   gchar *dir = g_dir_make_tmp("projectm-XXXXXX", NULL);
@@ -663,6 +832,128 @@ GST_START_TEST(test_change_display_while_playing) {
 }
 GST_END_TEST;
 
+/* Mapping downloads the texture in the context that it belongs to */
+static void count_other_gl_frames(GstElement *sink, GstBuffer *buffer,
+                                  GstPad *pad, gpointer data) {
+  guint *frames = data; /* all, not red */
+  GstMapInfo map;
+
+  fail_unless(gst_is_gl_memory(gst_buffer_peek_memory(buffer, 0)));
+  gst_buffer_map(buffer, &map, GST_MAP_READ);
+  frames[0]++;
+  if (map.data[(HEIGHT / 2 * WIDTH + WIDTH / 8) * 4] <= 128)
+    frames[1]++;
+  gst_buffer_unmap(buffer, &map);
+}
+
+GST_START_TEST(test_change_display_gl_memory) {
+  GstElement *pipeline = create_pipeline(
+      "audiotestsrc is-live=true num-buffers=100 ! audioconvert ! "
+      "projectm name=visualizer preset=" RED_PRESET " ! "
+      "video/x-raw(memory:GLMemory),format=RGBA,width=64,height=48,"
+      "framerate=30/1 ! fakesink sync=false signal-handoffs=true name=out");
+  GstElement *visualizer = gst_bin_get_by_name(GST_BIN(pipeline), "visualizer");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  guint frames[2] = {0};
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(count_other_gl_frames), frames);
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  for (gint i = 0; i < 40; i++) {
+    g_usleep(20000);
+    set_new_gl_display(visualizer);
+  }
+  play_until_eos(pipeline);
+  fail_unless(frames[0] > 60, "only %u frames", frames[0]);
+  fail_unless_equals_int(frames[1], 0);
+  gst_object_unref(sink);
+  gst_object_unref(visualizer);
+  gst_object_unref(pipeline);
+}
+GST_END_TEST;
+
+typedef struct {
+  GstElement *visualizer;
+  GstGLContext *context; /* what the sink stays with */
+  guint gl_frames, system_frames, broken;
+} KeptContext;
+
+/* Answers for a sink that prefers GL memory, and has its own context later */
+static GstPadProbeReturn answer_as_gl_sink(GstPad *pad, GstPadProbeInfo *info,
+                                           gpointer data) {
+  KeptContext *kept = data;
+  GstQuery *query = GST_PAD_PROBE_INFO_QUERY(info);
+  const gchar *type;
+
+  if (GST_QUERY_TYPE(query) == GST_QUERY_CAPS) {
+    GstCaps *caps = gst_caps_from_string(
+        "video/x-raw(memory:GLMemory),format=RGBA,width=64,height=48,"
+        "framerate=30/1,texture-target=2D;"
+        "video/x-raw(memory:GLMemory),format=NV12,width=64,height=48,"
+        "framerate=30/1,texture-target=2D;"
+        "video/x-raw,format=ABGR,width=64,height=48,framerate=30/1");
+    gst_query_set_caps_result(query, caps);
+    gst_caps_unref(caps);
+    return GST_PAD_PROBE_HANDLED;
+  }
+  if (GST_QUERY_TYPE(query) == GST_QUERY_CONTEXT && kept->context &&
+      gst_query_parse_context_type(query, &type) &&
+      strcmp(type, "gst.gl.local_context") == 0) {
+    GstContext *context = gst_context_new(type, FALSE);
+    gst_structure_set(gst_context_writable_structure(context), "context",
+                      GST_TYPE_GL_CONTEXT, kept->context, NULL);
+    gst_query_set_context(query, context);
+    gst_context_unref(context);
+    return GST_PAD_PROBE_HANDLED;
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+static void change_display_and_caps(GstElement *sink, GstBuffer *buffer,
+                                    GstPad *pad, gpointer data) {
+  KeptContext *kept = data;
+  GstCaps *caps = gst_pad_get_current_caps(pad);
+  const gboolean gl_memory = gst_caps_features_contains(
+      gst_caps_get_features(caps, 0), GST_CAPS_FEATURE_MEMORY_GL_MEMORY);
+
+  gst_caps_unref(caps);
+  if (!gl_memory) {
+    kept->system_frames++;
+    kept->broken += !frame_is_red(buffer);
+  } else if (++kept->gl_frames == 5) {
+    GstMemory *memory = gst_buffer_peek_memory(buffer, 0);
+    kept->context = gst_object_ref(GST_GL_BASE_MEMORY_CAST(memory)->context);
+    set_new_gl_display(kept->visualizer);
+    gst_pad_push_event(pad, gst_event_new_reconfigure());
+  }
+}
+
+/* The caps are negotiated before there is a context for the new display */
+GST_START_TEST(test_change_display_and_caps) {
+  GstElement *pipeline =
+      create_pipeline(SOURCE "projectm name=visualizer preset=" RED_PRESET
+                             " ! fakesink sync=false signal-handoffs=true "
+                             "name=out");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstPad *pad = gst_element_get_static_pad(sink, "sink");
+  KeptContext kept = {0};
+
+  kept.visualizer = gst_bin_get_by_name(GST_BIN(pipeline), "visualizer");
+  gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM, answer_as_gl_sink,
+                    &kept, NULL);
+  g_signal_connect(sink, "handoff", G_CALLBACK(change_display_and_caps), &kept);
+  play_until_eos(pipeline);
+  fail_unless_equals_int(kept.gl_frames, 5);
+  fail_unless(kept.system_frames > 0);
+  fail_unless_equals_int(kept.broken, 0);
+
+  gst_object_unref(pad);
+  gst_object_unref(sink);
+  gst_object_unref(kept.visualizer);
+  gst_object_unref(pipeline);
+  gst_clear_object(&kept.context);
+}
+GST_END_TEST;
+
 /* Must not start projectM before the properties are set */
 GST_START_TEST(test_set_display_twice) {
   GstElement *pipeline =
@@ -724,6 +1015,21 @@ GST_START_TEST(test_egl_window) {
         create_pipeline(SOURCE "projectm preset=" RED_PRESET
                                " ! video/x-raw,width=64,height=48 ! "
                                "glimagesink sync=false");
+    play_until_eos(pipeline);
+    gst_object_unref(pipeline);
+  }
+  gst_clear_object(&window);
+}
+GST_END_TEST;
+
+/* The same, but nothing asks for system memory. It has to be used anyway. */
+GST_START_TEST(test_glimagesink_egl) {
+  GstElement *window = gst_element_factory_make("glimagesink", NULL);
+
+  g_setenv("GST_GL_WINDOW", "surfaceless", TRUE);
+  if (window && use_egl()) {
+    GstElement *pipeline =
+        create_pipeline(SOURCE "projectm ! glimagesink sync=false");
     play_until_eos(pipeline);
     gst_object_unref(pipeline);
   }
@@ -971,6 +1277,9 @@ static Suite *render_suite(void) {
                       G_N_ELEMENTS(red_properties));
   tcase_add_test(tc, test_composite_shader);
   tcase_add_test(tc, test_orientation);
+  tcase_add_loop_test(tc, test_gl_memory, 0, G_N_ELEMENTS(gl_formats));
+  tcase_add_test(tc, test_gl_memory_not_shared);
+  tcase_add_test(tc, test_late_frames);
   tcase_add_test(tc, test_directory_order);
   tcase_add_test(tc, test_no_soft_cut);
   tcase_add_loop_test(tc, test_preset_duration, 0, G_N_ELEMENTS(preset_frames));
@@ -996,10 +1305,13 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_repeated_segment);
   tcase_add_test(tc, test_change_display);
   tcase_add_test(tc, test_change_display_while_playing);
+  tcase_add_test(tc, test_change_display_gl_memory);
+  tcase_add_test(tc, test_change_display_and_caps);
   tcase_add_test(tc, test_set_display_twice);
 #ifdef __linux__
   tcase_add_test(tc, test_egl);
   tcase_add_test(tc, test_egl_window);
+  tcase_add_test(tc, test_glimagesink_egl);
 #endif
   return s;
 }

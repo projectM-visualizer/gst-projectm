@@ -16,6 +16,7 @@
   - [ ] Windows (see issues)
 - [x] Accepting an audio/x-raw stream (coded to add more formats later, if needed)
 - [x] Generating a video/x-raw stream (coded to add more formats later, if needed)
+- [x] Generating frames that stay in OpenGL memory (NV12 and RGBA), for encoders and sinks that can read them there
 - [x] Utilizing the new C API in libprojectM 4.0
 - [x] Implemented properties with defaults (aka settings)
 

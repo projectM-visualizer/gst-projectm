@@ -4,6 +4,7 @@
 #endif
 
 #include <gst/audio/audio-format.h>
+#include <gst/gl/gl.h>
 #include <gst/video/video-format.h>
 
 #include "caps.h"
@@ -39,8 +40,9 @@ const gchar *get_video_src_cap(unsigned int type) {
 
   switch (type) {
   case 0:
-    format = GST_VIDEO_CAPS_MAKE("video/x-raw, format = (string) { ABGR }, "
-                                 "framerate=(fraction)[0/1,MAX]");
+    format = GST_VIDEO_CAPS_MAKE("ABGR") "; " GST_VIDEO_CAPS_MAKE_WITH_FEATURES(
+        GST_CAPS_FEATURE_MEMORY_GL_MEMORY,
+        "{ NV12, RGBA }") ", texture-target = (string) 2D";
     break;
   default:
     format = NULL;

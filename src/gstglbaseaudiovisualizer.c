@@ -58,6 +58,11 @@
 GST_DEBUG_CATEGORY_STATIC(GST_CAT_DEFAULT);
 
 struct _GstGLBaseAudioVisualizerPrivate {
+  GstBufferPool *pool;    /* of GL memory, NULL if the frames are downloaded */
+  gboolean pool_outdated; /* it belongs to a context that's gone */
+  gint64 earliest_time;   /* frames before this running time are late */
+  GstClockTime frame_duration;
+  guint64 dropped;
   GstGLContext *other_context;
 
   gint64 n_frames; /* total frames sent */
@@ -124,6 +129,14 @@ static gboolean gst_gl_base_audio_visualizer_find_gl_context_unlocked(
 
 static gboolean gst_gl_base_audio_visualizer_setup(GstAudioVisualizer *gstav);
 
+static GstPadProbeReturn
+gst_gl_base_audio_visualizer_src_event(GstPad *pad, GstPadProbeInfo *info,
+                                       gpointer data);
+
+static GstPadProbeReturn
+gst_gl_base_audio_visualizer_peer_caps(GstPad *pad, GstPadProbeInfo *info,
+                                       gpointer data);
+
 static GstFlowReturn gst_gl_base_audio_visualizer_chain(GstPad *pad,
                                                         GstObject *parent,
                                                         GstBuffer *buffer);
@@ -186,6 +199,14 @@ static void gst_gl_base_audio_visualizer_init(GstGLBaseAudioVisualizer *glav) {
                     gst_gl_base_audio_visualizer_sink_event, glav, NULL);
   gst_object_unref(sinkpad);
 
+  GstPad *srcpad = gst_element_get_static_pad(GST_ELEMENT(glav), "src");
+  gst_pad_add_probe(srcpad, GST_PAD_PROBE_TYPE_EVENT_UPSTREAM,
+                    gst_gl_base_audio_visualizer_src_event, glav, NULL);
+  gst_pad_add_probe(
+      srcpad, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM | GST_PAD_PROBE_TYPE_PULL,
+      gst_gl_base_audio_visualizer_peer_caps, glav, NULL);
+  gst_object_unref(srcpad);
+
   gst_gl_base_audio_visualizer_start(glav);
 }
 
@@ -194,6 +215,7 @@ static void gst_gl_base_audio_visualizer_finalize(GObject *object) {
   gst_gl_base_audio_visualizer_stop(glav);
 
   g_rec_mutex_clear(&glav->priv->context_lock);
+  gst_clear_object(&glav->priv->pool);
   g_object_unref(glav->priv->adapter);
 
   G_OBJECT_CLASS(parent_class)->finalize(object);
@@ -244,7 +266,8 @@ static void gst_gl_base_audio_visualizer_set_context(GstElement *element,
     if (old_display != new_display) {
       /* projectM's objects belong to the old context */
       gst_gl_base_audio_visualizer_stop(glav);
-      /* render() gets a context for the new display */
+      /* render() gets a context for the new display, and notices that the pool
+       * is for another one */
     }
   }
   gst_clear_object(&old_display);
@@ -315,6 +338,168 @@ static void
 gst_gl_base_audio_visualizer_clear_audio(GstGLBaseAudioVisualizer *glav) {
   gst_adapter_clear(glav->priv->adapter);
   glav->priv->frame_index = 0;
+  GST_OBJECT_LOCK(glav);
+  glav->priv->earliest_time = -1;
+  GST_OBJECT_UNLOCK(glav);
+}
+
+/* Outputs a frame that stays in GL memory. GstAudioVisualizer would map it for
+ * the CPU and clear it first, which means a download and an upload. */
+static GstFlowReturn
+gst_gl_base_audio_visualizer_push_gl_frame(GstGLBaseAudioVisualizer *glav,
+                                           GstPad *srcpad, GstBuffer *audio) {
+  GstAudioVisualizer *scope = GST_AUDIO_VISUALIZER(glav);
+  const GstClockTime pts = GST_BUFFER_PTS(audio);
+  const GstClockTime duration =
+      gst_util_uint64_scale_int(GST_SECOND, GST_VIDEO_INFO_FPS_D(&scope->vinfo),
+                                GST_VIDEO_INFO_FPS_N(&scope->vinfo));
+  GstBuffer *buffer = NULL;
+  GstVideoFrame frame = {0};
+  GstFlowReturn ret;
+
+  if (GST_CLOCK_TIME_IS_VALID(pts)) {
+    GstEvent *event = gst_pad_get_sticky_event(srcpad, GST_EVENT_SEGMENT, 0);
+    gint64 earliest_time;
+
+    gst_object_sync_values(GST_OBJECT(glav), pts);
+
+    GST_OBJECT_LOCK(glav);
+    glav->priv->frame_duration = duration;
+    earliest_time = glav->priv->earliest_time;
+    GST_OBJECT_UNLOCK(glav);
+
+    if (event) {
+      const GstSegment *segment;
+      GstClockTime running_time;
+
+      gst_event_parse_segment(event, &segment);
+      running_time = gst_segment_to_running_time(segment, GST_FORMAT_TIME, pts);
+      if (GST_CLOCK_TIME_IS_VALID(running_time) && earliest_time >= 0 &&
+          running_time + duration <= (guint64)earliest_time) {
+        GstMessage *message = gst_message_new_qos(
+            GST_OBJECT(glav), FALSE, running_time,
+            gst_segment_to_stream_time(segment, GST_FORMAT_TIME, pts), pts,
+            duration);
+        gst_message_set_qos_stats(message, GST_FORMAT_BUFFERS,
+                                  glav->priv->n_frames, ++glav->priv->dropped);
+        gst_element_post_message(GST_ELEMENT(glav), message);
+        gst_event_unref(event);
+        return GST_FLOW_OK;
+      }
+      gst_event_unref(event);
+    }
+  }
+
+  if (!gst_buffer_pool_set_active(glav->priv->pool, TRUE)) {
+    GST_ELEMENT_ERROR(glav, RESOURCE, SETTINGS,
+                      ("Failed to activate the buffer pool"), (NULL));
+    return GST_FLOW_ERROR;
+  }
+  ret = gst_buffer_pool_acquire_buffer(glav->priv->pool, &buffer, NULL);
+  if (ret != GST_FLOW_OK)
+    return ret;
+  GST_BUFFER_PTS(buffer) = pts;
+  GST_BUFFER_DURATION(buffer) = duration;
+
+  /* The render callback maps it, that has to be done in the GL thread */
+  frame.info = scope->vinfo;
+  frame.buffer = buffer;
+  gst_gl_base_audio_visualizer_render(scope, audio, &frame);
+  if (glav->priv->pool_outdated || !glav->priv->gl_result) {
+    gst_buffer_unref(buffer);
+    return glav->priv->pool_outdated ? GST_FLOW_OK : GST_FLOW_ERROR;
+  }
+  return gst_pad_push(srcpad, buffer);
+}
+
+static GstPadProbeReturn
+gst_gl_base_audio_visualizer_src_event(GstPad *pad, GstPadProbeInfo *info,
+                                       gpointer data) {
+  GstGLBaseAudioVisualizer *glav = GST_GL_BASE_AUDIO_VISUALIZER(data);
+  GstEvent *event = GST_PAD_PROBE_INFO_EVENT(info);
+
+  if (GST_EVENT_TYPE(event) == GST_EVENT_QOS) {
+    GstClockTimeDiff diff;
+    GstClockTime timestamp;
+
+    gst_event_parse_qos(event, NULL, NULL, &diff, &timestamp);
+    if (GST_CLOCK_TIME_IS_VALID(timestamp)) {
+      GST_OBJECT_LOCK(glav);
+      /* As in GstAudioVisualizer: if it's late, aim for a later frame */
+      glav->priv->earliest_time =
+          timestamp +
+          (diff > 0 ? 2 * diff + (GstClockTimeDiff)glav->priv->frame_duration
+                    : diff);
+      GST_OBJECT_UNLOCK(glav);
+    }
+  }
+  return GST_PAD_PROBE_OK;
+}
+
+/* Whether an element downstream already has a context, and it can't share
+ * textures with ours */
+static gboolean has_foreign_context(GstGLBaseAudioVisualizer *glav) {
+  GstGLContext *other = NULL;
+  gboolean result = FALSE;
+
+  if (gst_gl_query_local_gl_context(GST_ELEMENT(glav), GST_PAD_SRC, &other) &&
+      other) {
+    g_rec_mutex_lock(&glav->priv->context_lock);
+    if (glav->context)
+      result = !gst_gl_context_can_share(other, glav->context);
+    else
+      /* As in _find_local_gl_context_unlocked(), or it won't be used */
+      result =
+          other->display != glav->display ||
+          !(gst_gl_context_get_gl_api(other) &
+            GST_GL_BASE_AUDIO_VISUALIZER_GET_CLASS(glav)->supported_gl_api);
+    g_rec_mutex_unlock(&glav->priv->context_lock);
+  }
+  gst_clear_object(&other);
+  return result;
+}
+
+/* Sinks change their state first, so glimagesink may have made an OpenGL ES
+ * context before we could ask for desktop OpenGL. Leaves GL memory out of what
+ * downstream accepts then, unless there's nothing else. */
+static GstPadProbeReturn
+gst_gl_base_audio_visualizer_peer_caps(GstPad *pad, GstPadProbeInfo *info,
+                                       gpointer data) {
+  GstGLBaseAudioVisualizer *glav = GST_GL_BASE_AUDIO_VISUALIZER(data);
+  GstQuery *query = GST_PAD_PROBE_INFO_QUERY(info);
+  GstCaps *caps, *template, *system;
+
+  if (GST_QUERY_TYPE(query) != GST_QUERY_CAPS)
+    return GST_PAD_PROBE_OK;
+  gst_query_parse_caps_result(query, &caps);
+  if (!caps)
+    return GST_PAD_PROBE_OK;
+
+  template = gst_pad_get_pad_template_caps(pad);
+  system = gst_caps_intersect_full(caps, template, GST_CAPS_INTERSECT_FIRST);
+  gst_caps_unref(template);
+  system = gst_caps_make_writable(system);
+  for (guint i = gst_caps_get_size(system); i-- > 0;) {
+    if (gst_caps_features_contains(gst_caps_get_features(system, i),
+                                   GST_CAPS_FEATURE_MEMORY_GL_MEMORY))
+      gst_caps_remove_structure(system, i);
+  }
+  if (!gst_caps_is_empty(system) && has_foreign_context(glav)) {
+    GST_INFO_OBJECT(glav, "can't share textures downstream, using system "
+                          "memory");
+    gst_query_set_caps_result(query, system);
+  }
+  gst_caps_unref(system);
+  return GST_PAD_PROBE_OK;
+}
+
+/* An empty buffer only negotiates the output format */
+static GstFlowReturn
+gst_gl_base_audio_visualizer_negotiate(GstGLBaseAudioVisualizer *glav,
+                                       GstPad *pad) {
+  GstBuffer *empty = gst_buffer_new();
+  GST_BUFFER_FLAG_SET(empty, GST_BUFFER_FLAG_DISCONT);
+  return glav->priv->parent_chain(pad, GST_OBJECT(glav), empty);
 }
 
 /* Renders the frames covered by the queued audio. With drain set, the rest is
@@ -336,10 +521,7 @@ gst_gl_base_audio_visualizer_render_queued(GstGLBaseAudioVisualizer *glav,
   while (ret == GST_FLOW_OK && gst_adapter_available(adapter) > 0) {
     if (gst_pad_needs_reconfigure(srcpad) ||
         GST_VIDEO_INFO_FPS_N(&scope->vinfo) == 0) {
-      /* An empty buffer only negotiates the output format */
-      GstBuffer *empty = gst_buffer_new();
-      GST_BUFFER_FLAG_SET(empty, GST_BUFFER_FLAG_DISCONT);
-      ret = glav->priv->parent_chain(pad, GST_OBJECT(glav), empty);
+      ret = gst_gl_base_audio_visualizer_negotiate(glav, pad);
       if (ret != GST_FLOW_OK)
         break;
       if (GST_VIDEO_INFO_FPS_N(&scope->vinfo) == 0)
@@ -386,7 +568,21 @@ gst_gl_base_audio_visualizer_render_queued(GstGLBaseAudioVisualizer *glav,
     gst_adapter_flush(adapter, MIN(advance, available));
     glav->priv->frame_index++;
 
-    ret = glav->priv->parent_chain(pad, GST_OBJECT(glav), buffer);
+    while (glav->priv->pool) {
+      ret = gst_gl_base_audio_visualizer_push_gl_frame(glav, srcpad, buffer);
+      if (!glav->priv->pool_outdated)
+        break;
+      /* The display changed. This may also switch to system memory. */
+      glav->priv->pool_outdated = FALSE;
+      gst_pad_mark_reconfigure(srcpad);
+      ret = gst_gl_base_audio_visualizer_negotiate(glav, pad);
+      if (ret != GST_FLOW_OK)
+        break;
+    }
+    if (glav->priv->pool || ret != GST_FLOW_OK)
+      gst_buffer_unref(buffer);
+    else
+      ret = glav->priv->parent_chain(pad, GST_OBJECT(glav), buffer);
     if (!glav->priv->gl_result) {
       glav->priv->gl_result = TRUE;
       ret = GST_FLOW_ERROR;
@@ -466,6 +662,25 @@ gst_gl_base_audio_visualizer_gl_thread_render_callback(gpointer params) {
       GST_GL_BASE_AUDIO_VISUALIZER_GET_CLASS(cb_params->glav);
 
   // inside gl thread: call virtual render function with audio and video
+  if (cb_params->glav->priv->pool) {
+    GstBuffer *buffer = cb_params->out_video->buffer;
+    GstGLSyncMeta *sync_meta = gst_buffer_get_gl_sync_meta(buffer);
+    GstVideoFrame frame;
+
+    if (!gst_video_frame_map(&frame, &cb_params->out_video->info, buffer,
+                             GST_MAP_WRITE | GST_MAP_GL)) {
+      cb_params->glav->priv->gl_result = FALSE;
+      return;
+    }
+    cb_params->glav->priv->gl_result =
+        klass->gl_render(cb_params->glav, cb_params->in_audio, &frame);
+    gst_video_frame_unmap(&frame);
+    // Elements downstream draw into whatever is bound
+    gst_gl_context_clear_framebuffer(cb_params->glav->context);
+    if (sync_meta)
+      gst_gl_sync_meta_set_sync_point(sync_meta, cb_params->glav->context);
+    return;
+  }
   cb_params->glav->priv->gl_result = klass->gl_render(
       cb_params->glav, cb_params->in_audio, cb_params->out_video);
 }
@@ -490,6 +705,15 @@ static gboolean gst_gl_base_audio_visualizer_render(GstAudioVisualizer *bscope,
       !gst_gl_base_audio_visualizer_find_gl_context_unlocked(glav)) {
     g_rec_mutex_unlock(&glav->priv->context_lock);
     glav->priv->gl_result = FALSE;
+    return TRUE;
+  }
+
+  if (glav->priv->pool &&
+      GST_GL_BUFFER_POOL(glav->priv->pool)->context != glav->context) {
+    /* Its textures don't exist in this context. render_queued negotiates and
+     * renders the frame again. */
+    g_rec_mutex_unlock(&glav->priv->context_lock);
+    glav->priv->pool_outdated = TRUE;
     return TRUE;
   }
 
@@ -527,6 +751,8 @@ static gboolean gst_gl_base_audio_visualizer_render(GstAudioVisualizer *bscope,
 
 static void gst_gl_base_audio_visualizer_start(GstGLBaseAudioVisualizer *glav) {
   glav->priv->n_frames = 0;
+  glav->priv->dropped = 0;
+  glav->priv->earliest_time = -1;
 }
 
 static void gst_gl_base_audio_visualizer_stop(GstGLBaseAudioVisualizer *glav) {
@@ -686,6 +912,23 @@ error: {
 }
 }
 
+static gboolean can_share_downstream(GstGLBaseAudioVisualizer *glav,
+                                     GstGLContext *context,
+                                     GstBufferPool *pool) {
+  GstGLContext *other = NULL;
+  gboolean result = TRUE;
+
+  if (pool && GST_IS_GL_BUFFER_POOL(pool))
+    result =
+        gst_gl_context_can_share(GST_GL_BUFFER_POOL(pool)->context, context);
+  /* Not every element passes on the pool, tee doesn't */
+  if (gst_gl_query_local_gl_context(GST_ELEMENT(glav), GST_PAD_SRC, &other) &&
+      other)
+    result &= gst_gl_context_can_share(other, context);
+  gst_clear_object(&other);
+  return result;
+}
+
 static gboolean
 gst_gl_base_audio_visualizer_decide_allocation(GstAudioVisualizer *gstav,
                                                GstQuery *query) {
@@ -695,7 +938,7 @@ gst_gl_base_audio_visualizer_decide_allocation(GstAudioVisualizer *gstav,
   GstStructure *config;
   GstCaps *caps;
   guint min, max, size;
-  gboolean update_pool;
+  gboolean update_pool, gl_memory;
 
   g_rec_mutex_lock(&glav->priv->context_lock);
   if (!gst_gl_base_audio_visualizer_find_gl_context_unlocked(glav)) {
@@ -706,6 +949,8 @@ gst_gl_base_audio_visualizer_decide_allocation(GstAudioVisualizer *gstav,
   g_rec_mutex_unlock(&glav->priv->context_lock);
 
   gst_query_parse_allocation(query, &caps, NULL);
+  gl_memory = gst_caps_features_contains(gst_caps_get_features(caps, 0),
+                                         GST_CAPS_FEATURE_MEMORY_GL_MEMORY);
 
   if (gst_query_get_n_allocation_pools(query) > 0) {
     gst_query_parse_nth_allocation_pool(query, 0, &pool, &size, &min, &max);
@@ -721,8 +966,20 @@ gst_gl_base_audio_visualizer_decide_allocation(GstAudioVisualizer *gstav,
     update_pool = FALSE;
   }
 
-  if (!pool || !GST_IS_GL_BUFFER_POOL(pool)) {
-    /* can't use this pool */
+  if (gl_memory && !can_share_downstream(glav, context, pool)) {
+    /* The same texture name would be a different texture there */
+    GST_ELEMENT_ERROR(glav, RESOURCE, SETTINGS,
+                      ("The OpenGL context downstream can't share textures "
+                       "with projectM, which needs desktop OpenGL. Set "
+                       "GST_GL_API=opengl3 or use system memory."),
+                      (NULL));
+    gst_clear_object(&pool);
+    gst_object_unref(context);
+    return FALSE;
+  }
+
+  /* Our own pool for GL memory, its context is the one we render in */
+  if (gl_memory || !pool || !GST_IS_GL_BUFFER_POOL(pool)) {
     if (pool)
       gst_object_unref(pool);
     pool = gst_gl_buffer_pool_new(context);
@@ -731,13 +988,17 @@ gst_gl_base_audio_visualizer_decide_allocation(GstAudioVisualizer *gstav,
 
   gst_buffer_pool_config_set_params(config, caps, size, min, max);
   gst_buffer_pool_config_add_option(config, GST_BUFFER_POOL_OPTION_VIDEO_META);
-  if (gst_query_find_allocation_meta(query, GST_GL_SYNC_META_API_TYPE, NULL))
+  if (gl_memory ||
+      gst_query_find_allocation_meta(query, GST_GL_SYNC_META_API_TYPE, NULL))
     gst_buffer_pool_config_add_option(config,
                                       GST_BUFFER_POOL_OPTION_GL_SYNC_META);
   gst_buffer_pool_config_add_option(
       config, GST_BUFFER_POOL_OPTION_VIDEO_GL_TEXTURE_UPLOAD_META);
 
   gst_buffer_pool_set_config(pool, config);
+
+  gst_object_replace((GstObject **)&glav->priv->pool,
+                     gl_memory ? GST_OBJECT(pool) : NULL);
 
   if (update_pool)
     gst_query_set_nth_allocation_pool(query, 0, pool, size, min, max);
@@ -761,6 +1022,18 @@ gst_gl_base_audio_visualizer_change_state(GstElement *element,
       gst_element_state_get_name(GST_STATE_TRANSITION_CURRENT(transition)),
       gst_element_state_get_name(GST_STATE_TRANSITION_NEXT(transition)));
 
+  if (transition == GST_STATE_CHANGE_NULL_TO_READY) {
+    /* Other elements may create the first context. Tell them early that it has
+     * to be one that projectM can use. */
+    g_rec_mutex_lock(&glav->priv->context_lock);
+    if (gst_gl_ensure_element_data(glav, &glav->display,
+                                   &glav->priv->other_context))
+      gst_gl_display_filter_gl_api(
+          glav->display,
+          GST_GL_BASE_AUDIO_VISUALIZER_GET_CLASS(glav)->supported_gl_api);
+    g_rec_mutex_unlock(&glav->priv->context_lock);
+  }
+
   ret = GST_ELEMENT_CLASS(parent_class)->change_state(element, transition);
   if (ret == GST_STATE_CHANGE_FAILURE)
     return ret;
@@ -768,6 +1041,7 @@ gst_gl_base_audio_visualizer_change_state(GstElement *element,
   switch (transition) {
   case GST_STATE_CHANGE_PAUSED_TO_READY:
     gst_gl_base_audio_visualizer_clear_audio(glav);
+    gst_clear_object(&glav->priv->pool);
     /* The next run starts over with the current properties */
     gst_gl_base_audio_visualizer_stop(glav);
     break;
