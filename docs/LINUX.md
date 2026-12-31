@@ -50,9 +50,11 @@ source ~/.zshrc
 If your projectM was built with `-DENABLE_GLES=ON`, the plugin has to use OpenGL ES as well. Otherwise it fails with "Subclass failed to initialize". The build script has no option for this, so run CMake yourself:
 
 ```bash
-cmake -S . -B build -DPROJECTM_GLES=ON -DCMAKE_PREFIX_PATH="$PROJECTM_ROOT"
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPROJECTM_GLES=ON -DCMAKE_PREFIX_PATH="$PROJECTM_ROOT"
 cmake --build build
 ```
+
+Without `-DCMAKE_BUILD_TYPE=Release` the compiler doesn't optimize. With OpenGL ES the plugin reorders the bytes of each frame in system memory itself, which takes about 12 ms for a 4K frame then, instead of 2 ms.
 
 On X11, also set `GST_GL_PLATFORM=egl` when using the plugin. GStreamer uses GLX there by default, and can't create OpenGL ES contexts with it.
 
