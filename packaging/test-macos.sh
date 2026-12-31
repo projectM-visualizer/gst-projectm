@@ -38,7 +38,7 @@ for prefix in "$website" "$homebrew"; do
         exit 1
     fi
     sed -n '/Plugin Details/,/^$/p' <<<"$info"
-    if [ -n "${GSTPROJECTM_VERSION:-}" ] && ! grep -q "Version  *$GSTPROJECTM_VERSION$" <<<"$info"; then
+    if [ -n "${GSTPROJECTM_VERSION:-}" ] && ! awk -v version="$GSTPROJECTM_VERSION" '$1 == "Version" && $2 == version { found = 1 } END { exit !found }' <<<"$info"; then
         echo "Expected version $GSTPROJECTM_VERSION" >&2
         exit 1
     fi

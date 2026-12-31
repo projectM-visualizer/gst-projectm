@@ -6,7 +6,9 @@
 set -euo pipefail
 
 GSTREAMER_VERSION=1.28.10
+GSTREAMER_COMMIT=fea5694389465beb0db27ded66e40c9be4e705bf
 FFMPEG_VERSION=7.1.6
+FFMPEG_SHA256=d1406dea139dba8b99409d78222272fe25fe30cc5dad7e11c70874f45e4ed17f
 MESON_VERSION=1.7.2
 LINUXDEPLOY_VERSION=1-alpha-20251107-1
 LINUXDEPLOY_SHA256=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
@@ -41,8 +43,15 @@ prefix=$build/gstreamer-install
 export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
 export LD_LIBRARY_PATH="$prefix/lib"
 
+# Stops if the file isn't the one that was looked at
+download() {
+    curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o "$1" "$2"
+    echo "$3  $1" | sha256sum -c -
+}
+
 # Only what FFmpeg contains itself, and nothing under the GPL
-curl -fsSLO "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
+download "ffmpeg-$FFMPEG_VERSION.tar.xz" \
+    "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" "$FFMPEG_SHA256"
 tar xf "ffmpeg-$FFMPEG_VERSION.tar.xz"
 (
     cd "ffmpeg-$FFMPEG_VERSION"
@@ -53,8 +62,19 @@ tar xf "ffmpeg-$FFMPEG_VERSION.tar.xz"
 ) >ffmpeg.log 2>&1 || { tail -50 ffmpeg.log; exit 1; }
 
 # These are the plugins the AppImage has. Leave out those under the GPL.
-git clone -q --depth 1 --branch "$GSTREAMER_VERSION" \
-    https://gitlab.freedesktop.org/gstreamer/gstreamer.git gstreamer
+for attempt in 1 2 3; do
+    if git clone -q --depth 1 --branch "$GSTREAMER_VERSION" \
+        https://gitlab.freedesktop.org/gstreamer/gstreamer.git gstreamer; then
+        break
+    fi
+    rm -rf gstreamer
+    sleep $((attempt * 5))
+done
+# A tag can be moved
+if [ "$(git -C gstreamer rev-parse HEAD)" != "$GSTREAMER_COMMIT" ]; then
+    echo "GStreamer $GSTREAMER_VERSION isn't commit $GSTREAMER_COMMIT" >&2
+    exit 1
+fi
 # shellcheck disable=SC2054
 options=(
     -Dgpl=disabled -Dtools=enabled -Dbase=enabled -Dgood=enabled -Dbad=enabled
@@ -103,10 +123,6 @@ cp "$launcher/projectm-gst-launch" "$app/usr/bin"
 sed "s/@VERSION@/$version/; s/@DATE@/$(date -u +%F)/" "$launcher/$id.metainfo.xml" \
     >"$app/usr/share/metainfo/$id.metainfo.xml"
 
-download() {
-    curl -fsSL -o "$1" "$2"
-    echo "$3  $1" | sha256sum -c -
-}
 download linuxdeploy \
     "https://github.com/linuxdeploy/linuxdeploy/releases/download/$LINUXDEPLOY_VERSION/linuxdeploy-x86_64.AppImage" \
     "$LINUXDEPLOY_SHA256"

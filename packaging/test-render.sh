@@ -13,7 +13,7 @@ read -ra launch <<<"$2"
 info=$("${inspect[@]}" --no-colors projectm)
 echo "$info" | sed -n '/Plugin Details/,/^$/p'
 if [ -n "${GSTPROJECTM_VERSION:-}" ]; then
-    if ! grep -q "Version  *$GSTPROJECTM_VERSION$" <<<"$info"; then
+    if ! awk -v version="$GSTPROJECTM_VERSION" '$1 == "Version" && $2 == version { found = 1 } END { exit !found }' <<<"$info"; then
         echo "Expected version $GSTPROJECTM_VERSION" >&2
         exit 1
     fi

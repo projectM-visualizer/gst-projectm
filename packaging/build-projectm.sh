@@ -14,11 +14,23 @@ install=$(cd "$1" && pwd)
 shift
 build=$(mktemp -d)
 
+# Downloads fail now and then
+retry() {
+    for attempt in 1 2 3; do
+        if "$@"; then
+            return 0
+        fi
+        echo "Attempt $attempt failed: $*" >&2
+        sleep $((attempt * 5))
+    done
+    return 1
+}
+
 git init -q "$build/projectm"
 cd "$build/projectm"
-git fetch -q --depth 1 https://github.com/projectM-visualizer/projectm.git "$commit"
+retry git fetch -q --depth 1 https://github.com/projectM-visualizer/projectm.git "$commit"
 git -c advice.detachedHead=false checkout -q FETCH_HEAD
-git submodule -q update --init --depth 1
+retry git submodule -q update --init --depth 1
 
 cmake -G Ninja -S . -B "$build/projectm-build" \
     -DCMAKE_BUILD_TYPE=Release \

@@ -26,6 +26,7 @@ jobs:
   version:
     name: Version
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -46,6 +47,7 @@ jobs:
     name: Package for ${{ matrix.image }}
     needs: version
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +81,7 @@ jobs:
     name: ${{ matrix.name }}
     needs: version
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -125,6 +128,7 @@ jobs:
     name: Package for macOS
     needs: version
     runs-on: macos-latest
+    timeout-minutes: 45
     env:
       GSTPROJECTM_VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -137,8 +141,8 @@ jobs:
           GSTREAMER_DEVEL_SHA256: 5135a7bc87a75a512f0017aa52e9774d47a5d3eca380210b815d5dc0648bb7bf
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSL -o gstreamer.pkg "https://gstreamer.freedesktop.org/data/pkg/osx/$GSTREAMER_VERSION/gstreamer-1.0-$GSTREAMER_VERSION-universal.pkg"
-          curl -fsSL -o gstreamer-devel.pkg "https://gstreamer.freedesktop.org/data/pkg/osx/$GSTREAMER_VERSION/gstreamer-1.0-devel-$GSTREAMER_VERSION-universal.pkg"
+          curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o gstreamer.pkg "https://gstreamer.freedesktop.org/data/pkg/osx/$GSTREAMER_VERSION/gstreamer-1.0-$GSTREAMER_VERSION-universal.pkg"
+          curl -fsSL --retry 3 --connect-timeout 30 --max-time 900 -o gstreamer-devel.pkg "https://gstreamer.freedesktop.org/data/pkg/osx/$GSTREAMER_VERSION/gstreamer-1.0-devel-$GSTREAMER_VERSION-universal.pkg"
           shasum -a 256 -c <<EOF
           $GSTREAMER_SHA256  gstreamer.pkg
           $GSTREAMER_DEVEL_SHA256  gstreamer-devel.pkg
@@ -169,6 +173,7 @@ jobs:
     name: Package for Windows
     needs: version
     runs-on: windows-latest
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -252,6 +257,7 @@ jobs:
     needs: [version, linux, bundle, macos, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
