@@ -40,6 +40,7 @@ function(add_plugin_test name)
 endfunction()
 
 add_plugin_test(element)
+target_compile_definitions(test_element PRIVATE PROJECTM_VERSION="${projectM4_VERSION}")
 if(TEST_RENDERING)
     add_plugin_test(render GL)
 endif()

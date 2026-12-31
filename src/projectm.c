@@ -84,6 +84,15 @@ static double round_duration(double seconds) {
   return MAX(steps, 1) / (double)PROJECTM_TIME_STEPS;
 }
 
+static void log_version(GstProjectM *plugin) {
+  char *version = projectm_get_version_string();
+  char *commit = projectm_get_vcs_version_string();
+
+  GST_INFO_OBJECT(plugin, "Using projectM %s, commit %s", version, commit);
+  projectm_free_string(version);
+  projectm_free_string(commit);
+}
+
 projectm_handle projectm_init(GstProjectM *plugin) {
   projectm_handle handle = NULL;
   projectm_playlist_handle playlist = NULL;
@@ -105,6 +114,7 @@ projectm_handle projectm_init(GstProjectM *plugin) {
     return NULL;
   } else {
     GST_DEBUG_OBJECT(plugin, "Created projectM instance!");
+    log_version(plugin);
   }
 
   if (plugin->enable_playlist) {
