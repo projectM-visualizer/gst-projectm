@@ -51,11 +51,37 @@
 
 ## Getting Started
 
-The documentation has been organized into distinct files, each dedicated to a specific platform. Within each file, you'll find detailed instructions covering the setup of prerequisites, the building process, installation steps, and guidance on utilizing the plugin on the respective platform.
+The plugin adds the `projectm` element to GStreamer. It turns audio into video of [projectM](https://github.com/projectM-visualizer/projectm) visualizations, in `gst-launch-1.0` and in every application that uses GStreamer.
 
-- **[Linux](docs/LINUX.md)**
-- **[OSX](docs/OSX.md)**
-- **[Windows](docs/WINDOWS.md)**
+There are several ways to get it:
+
+| Option | What it does | Guide |
+| --- | --- | --- |
+| Install a package | Adds the plugin to the GStreamer that is installed. projectM is included. | [Linux](docs/LINUX.md#installing-a-package) · [macOS](docs/OSX.md#installing-a-package) · [Windows](docs/WINDOWS.md#installing-a-package) |
+| AppImage or Flatpak | Runs pipelines like `gst-launch-1.0` does, without installing GStreamer or the plugin. | [Linux](docs/LINUX.md#appimage-and-flatpak) |
+| Build from source | For development, another projectM, or OpenGL ES. | [Linux](docs/LINUX.md#building-on-linux) · [macOS](docs/OSX.md#building-on-osx) · [Windows](docs/WINDOWS.md#building-on-windows) |
+| Docker container | Converts an audio file to a video with one command. | [Easy Audio to Video Conversion](#easy-audio-to-video-conversion) |
+
+The packages are on the [releases](https://github.com/projectM-visualizer/gst-projectm/releases) page:
+
+| Package | For |
+| --- | --- |
+| `.deb` | Ubuntu 24.04 and 26.04 |
+| `.rpm` | Fedora 44 and 45 |
+| AppImage, Flatpak | Linux, x86_64 |
+| `.tar.gz` | macOS 11 or newer |
+| `.zip` | Windows, x64 |
+
+Presets and textures are not included. Get them separately and pass the directories to the element:
+
+```shell
+git clone https://github.com/projectM-visualizer/presets-cream-of-the-crop.git ~/projectM-presets
+git clone https://github.com/projectM-visualizer/presets-milkdrop-texture-pack.git ~/projectM-textures
+
+gst-launch-1.0 audiotestsrc ! audioconvert ! \
+  projectm preset="$HOME/projectM-presets" texture-dir="$HOME/projectM-textures" preset-duration=10 ! \
+  videoconvert ! autovideosink
+```
 
 Once the plugin has been installed, you can use it something like this:
 
