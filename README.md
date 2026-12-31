@@ -237,6 +237,8 @@ gst-launch-1.0 -e \
 
 Use RGBA here, `gldownload` can't export NV12 as DMABuf. `vapostproc` converts it for the encoder. This needs GStreamer 1.26 or later, and EGL, so set `GST_GL_PLATFORM=egl` if GStreamer uses GLX.
 
+The element after `gldownload` has to provide the DMABufs, which `vapostproc` only does when it converts the frames. If it passes them on as they are, for example into a sink that takes RGBA, the pipeline fails with `not-negotiated` on AMD GPUs: `gldownload` can only export textures with a linear layout, and those of the driver are tiled. Leave out the `video/x-raw(memory:DMABuf)` filter then, and the frames are downloaded to system memory.
+
 Available options:
 
 ```shell
