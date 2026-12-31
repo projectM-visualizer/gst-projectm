@@ -215,8 +215,8 @@ static const struct {
   gint planes;
   guint8 first[4], second[2];
 } gl_formats[] = {
-    {"RGBA", WIDTH *HEIGHT * 4, 1, {255, 0, 0, 255}, {0}},
-    {"NV12", WIDTH *HEIGHT * 3 / 2, 2, {81, 81, 81, 81}, {90, 240}},
+    {"RGBA", WIDTH * HEIGHT * 4, 1, {255, 0, 0, 255}, {0}},
+    {"NV12", WIDTH * HEIGHT * 3 / 2, 2, {81, 81, 81, 81}, {90, 240}},
 };
 
 GST_START_TEST(test_gl_memory) {
@@ -312,6 +312,292 @@ GST_START_TEST(test_gl_memory_not_shared) {
   gst_object_unref(pool);
   gst_object_unref(context);
   gst_object_unref(display);
+}
+GST_END_TEST;
+
+typedef struct {
+  GstDebugLevel level;
+  const gchar *text;
+  gint count;
+} PoolLog;
+
+static void find_pool_log(GstDebugCategory *category, GstDebugLevel level,
+                          const gchar *file, const gchar *function, gint line,
+                          GObject *object, GstDebugMessage *debug_message,
+                          gpointer data) {
+  PoolLog *log = data;
+
+  if (level == log->level &&
+      g_str_equal(gst_debug_category_get_name(category),
+                  "glbaseaudiovisualizer") &&
+      strstr(gst_debug_message_get(debug_message), log->text))
+    g_atomic_int_inc(&log->count);
+}
+
+static void watch_pool_log(PoolLog *log) {
+  gst_debug_set_threshold_for_name("glbaseaudiovisualizer", GST_LEVEL_INFO);
+  gst_debug_add_log_function(find_pool_log, log, NULL);
+}
+
+static gint pool_log_count(PoolLog *log) {
+  gst_debug_remove_log_function(find_pool_log);
+  return g_atomic_int_get(&log->count);
+}
+
+typedef struct {
+  gboolean other_context;
+  GstBufferPool *pool;
+  guint from_pool, from_others, broken;
+} OfferedPool;
+
+static GstPadProbeReturn offer_pool(GstPad *pad, GstPadProbeInfo *info,
+                                    gpointer data) {
+  OfferedPool *offered = data;
+  GstQuery *query = GST_PAD_PROBE_INFO_QUERY(info);
+
+  if (GST_QUERY_TYPE(query) != GST_QUERY_ALLOCATION || !offered->pool)
+    return GST_PAD_PROBE_OK;
+  gst_query_add_allocation_pool(query, offered->pool, WIDTH * HEIGHT * 4, 0, 0);
+  return GST_PAD_PROBE_HANDLED;
+}
+
+/* Offers a pool from the second frame on, the first one has the context */
+static void count_pool_frames(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                              gpointer data) {
+  OfferedPool *offered = data;
+  GstMapInfo map;
+
+  fail_unless(gst_is_gl_memory(gst_buffer_peek_memory(buffer, 0)));
+  if (!offered->pool) {
+    GstGLContext *context =
+        GST_GL_BASE_MEMORY_CAST(gst_buffer_peek_memory(buffer, 0))->context;
+
+    if (offered->other_context) {
+      GstGLContext *other = gst_gl_context_new(context->display);
+      GError *error = NULL;
+
+      fail_unless(gst_gl_context_create(other, context, &error), "%s",
+                  error ? error->message : "");
+      offered->pool = gst_gl_buffer_pool_new(other);
+      gst_object_unref(other);
+    } else {
+      offered->pool = gst_gl_buffer_pool_new(context);
+    }
+    gst_pad_push_event(pad, gst_event_new_reconfigure());
+    return;
+  }
+  if (buffer->pool == offered->pool)
+    offered->from_pool++;
+  else
+    offered->from_others++;
+  gst_buffer_map(buffer, &map, GST_MAP_READ);
+  if (map.data[(HEIGHT / 2 * WIDTH + WIDTH / 8) * 4] <= 128)
+    offered->broken++;
+  gst_buffer_unmap(buffer, &map);
+}
+
+/* As in the element: gldownload offers pools of DMABufs since 1.26 */
+static gboolean downstream_pools_are_used(void) {
+  guint major, minor, micro, nano;
+
+  gst_version(&major, &minor, &micro, &nano);
+  return major > 1 || (major == 1 && minor >= 26);
+}
+
+/* gldownload offers a pool whose textures are DMABufs. A pool with another
+ * context that shares textures isn't used, its textures would have to be
+ * created there. Before GStreamer 1.26 no pool from downstream is used. */
+GST_START_TEST(test_gl_memory_pool_from_downstream) {
+  GstElement *pipeline = create_pipeline(
+      SOURCE "projectm preset=" RED_PRESET " ! "
+             "video/x-raw(memory:GLMemory),format=RGBA,width=64,height=48,"
+             "framerate=30/1 ! fakesink sync=false signal-handoffs=true "
+             "name=out");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstPad *pad = gst_element_get_static_pad(sink, "sink");
+  OfferedPool offered = {.other_context = __i__};
+  PoolLog log = {.level = GST_LEVEL_INFO, .text = "is not"};
+
+  gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM, offer_pool,
+                    &offered, NULL);
+  g_signal_connect(sink, "handoff", G_CALLBACK(count_pool_frames), &offered);
+  watch_pool_log(&log);
+  play_until_eos(pipeline);
+  /* Says why if it is because of the context */
+  fail_unless_equals_int(pool_log_count(&log) > 0,
+                         offered.other_context && downstream_pools_are_used());
+
+  fail_unless(offered.from_pool + offered.from_others > 10, "only %u frames",
+              offered.from_pool + offered.from_others);
+  fail_unless_equals_int(offered.broken, 0);
+  fail_unless_equals_int(offered.other_context || !downstream_pools_are_used()
+                             ? offered.from_pool
+                             : offered.from_others,
+                         0);
+
+  gst_object_unref(pad);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+  gst_clear_object(&offered.pool);
+}
+GST_END_TEST;
+
+typedef struct {
+  GstElement *filter;
+  GstBufferPool *pool;
+  guint frames, wrong_size;
+} ReusedPool;
+
+static GstPadProbeReturn offer_pool_again(GstPad *pad, GstPadProbeInfo *info,
+                                          gpointer data) {
+  ReusedPool *reused = data;
+  GstQuery *query = GST_PAD_PROBE_INFO_QUERY(info);
+
+  if (GST_QUERY_TYPE(query) != GST_QUERY_ALLOCATION || !reused->pool)
+    return GST_PAD_PROBE_OK;
+  gst_query_add_allocation_pool(query, reused->pool, 0, 0, 0);
+  return GST_PAD_PROBE_HANDLED;
+}
+
+static void change_size_of_pool(GstElement *sink, GstBuffer *buffer,
+                                GstPad *pad, gpointer data) {
+  ReusedPool *reused = data;
+  GstMemory *memory = gst_buffer_peek_memory(buffer, 0);
+  GstCaps *caps = gst_pad_get_current_caps(pad);
+  GstVideoInfo info;
+
+  fail_unless(gst_is_gl_memory(memory));
+  fail_unless(gst_video_info_from_caps(&info, caps));
+  gst_caps_unref(caps);
+  if (!reused->pool) {
+    reused->pool =
+        gst_gl_buffer_pool_new(GST_GL_BASE_MEMORY_CAST(memory)->context);
+    gst_pad_push_event(pad, gst_event_new_reconfigure());
+    return;
+  }
+  reused->frames++;
+  if (gst_gl_memory_get_texture_width((GstGLMemory *)memory) != info.width ||
+      gst_gl_memory_get_texture_height((GstGLMemory *)memory) != info.height)
+    reused->wrong_size++;
+  if (reused->frames == 5) {
+    caps = gst_caps_from_string(
+        "video/x-raw(memory:GLMemory),format=RGBA,width=320,height=240");
+    g_object_set(reused->filter, "caps", caps, NULL);
+    gst_caps_unref(caps);
+  }
+}
+
+/* An element can offer the pool that it offered before. It is in use then and
+ * keeps the size that it has. */
+GST_START_TEST(test_gl_memory_pool_of_other_size) {
+  GstElement *pipeline = create_pipeline(
+      SOURCE "projectm preset=" RED_PRESET " ! capsfilter name=filter caps="
+             "video/x-raw(memory:GLMemory),format=RGBA,width=64,height=48 ! "
+             "fakesink sync=false signal-handoffs=true name=out");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstPad *pad = gst_element_get_static_pad(sink, "sink");
+  ReusedPool reused = {.filter =
+                           gst_bin_get_by_name(GST_BIN(pipeline), "filter")};
+
+  gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM, offer_pool_again,
+                    &reused, NULL);
+  PoolLog log = {.level = GST_LEVEL_INFO, .text = "can't be configured"};
+
+  g_signal_connect(sink, "handoff", G_CALLBACK(change_size_of_pool), &reused);
+  watch_pool_log(&log);
+  play_until_eos(pipeline);
+  fail_unless_equals_int(pool_log_count(&log) > 0, downstream_pools_are_used());
+
+  fail_unless(reused.frames > 10, "only %u frames", reused.frames);
+  fail_unless_equals_int(reused.wrong_size, 0);
+
+  gst_object_unref(pad);
+  gst_object_unref(sink);
+  gst_object_unref(reused.filter);
+  gst_object_unref(pipeline);
+  gst_clear_object(&reused.pool);
+}
+GST_END_TEST;
+
+typedef GstGLBufferPool FailingPool;
+typedef GstGLBufferPoolClass FailingPoolClass;
+GType failing_pool_get_type(void);
+G_DEFINE_TYPE(FailingPool, failing_pool, GST_TYPE_GL_BUFFER_POOL)
+
+static GstFlowReturn failing_pool_acquire(GstBufferPool *pool,
+                                          GstBuffer **buffer,
+                                          GstBufferPoolAcquireParams *params) {
+  return GST_FLOW_ERROR;
+}
+
+static void failing_pool_class_init(FailingPoolClass *klass) {
+  GST_BUFFER_POOL_CLASS(klass)->acquire_buffer = failing_pool_acquire;
+}
+
+static void failing_pool_init(FailingPool *pool) {}
+
+static void offer_failing_pool(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                               gpointer data) {
+  OfferedPool *offered = data;
+
+  if (!offered->pool) {
+    GstGLContext *context =
+        GST_GL_BASE_MEMORY_CAST(gst_buffer_peek_memory(buffer, 0))->context;
+
+    offered->pool = g_object_new(failing_pool_get_type(), NULL);
+    gst_object_ref_sink(offered->pool);
+    GST_GL_BUFFER_POOL(offered->pool)->context = gst_object_ref(context);
+    gst_pad_push_event(pad, gst_event_new_reconfigure());
+  }
+}
+
+/* A pool from downstream can fail in ways that our own doesn't, the pool of
+ * gldownload when it can't import a DMABuf. The element has to say so. */
+GST_START_TEST(test_gl_memory_pool_without_buffers) {
+  GstElement *pipeline = create_pipeline(
+      SOURCE "projectm name=visualizer preset=" RED_PRESET " ! "
+             "video/x-raw(memory:GLMemory),format=RGBA,width=64,height=48,"
+             "framerate=30/1 ! fakesink sync=false signal-handoffs=true "
+             "name=out");
+  GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+  GstPad *pad = gst_element_get_static_pad(sink, "sink");
+  OfferedPool offered = {0};
+  GstBus *bus = gst_element_get_bus(pipeline);
+  GstMessage *msg;
+  guint errors = 0;
+
+  gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_QUERY_DOWNSTREAM, offer_pool,
+                    &offered, NULL);
+  g_signal_connect(sink, "handoff", G_CALLBACK(offer_failing_pool), &offered);
+  gst_element_set_state(pipeline, GST_STATE_PLAYING);
+  msg = gst_bus_timed_pop_filtered(bus, 30 * GST_SECOND,
+                                   GST_MESSAGE_EOS | GST_MESSAGE_ERROR);
+  fail_unless(msg != NULL, "pipeline did not finish");
+  /* The source sends EOS after the error, which must not post it again */
+  while (msg && GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+    if (g_str_equal(GST_OBJECT_NAME(GST_MESSAGE_SRC(msg)), "visualizer")) {
+      GError *error = NULL;
+
+      gst_message_parse_error(msg, &error, NULL);
+      fail_unless(
+          strstr(error->message, "Failed to get a buffer from the pool"), "%s",
+          error->message);
+      g_error_free(error);
+      errors++;
+    }
+    gst_message_unref(msg);
+    msg = gst_bus_timed_pop_filtered(bus, GST_SECOND / 2, GST_MESSAGE_ERROR);
+  }
+  gst_clear_message(&msg);
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  /* Before GStreamer 1.26 the pool isn't used */
+  fail_unless_equals_int(errors, downstream_pools_are_used() ? 1 : 0);
+
+  gst_object_unref(bus);
+  gst_object_unref(pad);
+  gst_object_unref(sink);
+  gst_object_unref(pipeline);
+  gst_clear_object(&offered.pool);
 }
 GST_END_TEST;
 
@@ -1140,6 +1426,66 @@ GST_START_TEST(test_egl) {
 }
 GST_END_TEST;
 
+typedef struct {
+  GstPad *upstream; /* of gldownload, so that only projectm negotiates again */
+  guint frames, other_pool;
+} DMABufOutput;
+
+static GstPadProbeReturn check_pool(GstPad *pad, GstPadProbeInfo *info,
+                                    gpointer data) {
+  DMABufOutput *out = data;
+  GstBufferPool *pool = GST_PAD_PROBE_INFO_BUFFER(info)->pool;
+
+  if (!pool || !g_str_equal(G_OBJECT_TYPE_NAME(pool), "GstGLDMABufBufferPool"))
+    out->other_pool++;
+  return GST_PAD_PROBE_OK;
+}
+
+static void on_dmabuf(GstElement *sink, GstBuffer *buffer, GstPad *pad,
+                      gpointer data) {
+  DMABufOutput *out = data;
+
+  if (++out->frames == 5)
+    gst_pad_push_event(out->upstream, gst_event_new_reconfigure());
+}
+
+/* gldownload offers a pool that renders into the DMABufs of the VA element,
+ * and a new one around the same DMABufs when projectm negotiates again */
+GST_START_TEST(test_dmabuf_pool) {
+  GstElement *va = gst_element_factory_make("vapostproc", NULL);
+
+  if (va && downstream_pools_are_used() && use_egl()) {
+    GstElement *pipeline = create_pipeline(
+        SOURCE
+        "projectm preset=" RED_PRESET " ! "
+        "video/x-raw(memory:GLMemory),format=RGBA,width=64,height=48,"
+        "framerate=30/1 ! gldownload name=download ! "
+        "video/x-raw(memory:DMABuf) ! vapostproc ! "
+        /* It has no pool to offer if it passes the frames on as they are */
+        "video/x-raw(memory:VAMemory),format=NV12 ! "
+        "fakesink sync=false signal-handoffs=true name=out");
+    GstElement *download = gst_bin_get_by_name(GST_BIN(pipeline), "download");
+    GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
+    DMABufOutput out = {.upstream =
+                            gst_element_get_static_pad(download, "sink")};
+
+    gst_pad_add_probe(out.upstream, GST_PAD_PROBE_TYPE_BUFFER, check_pool, &out,
+                      NULL);
+    g_signal_connect(sink, "handoff", G_CALLBACK(on_dmabuf), &out);
+    play_until_eos(pipeline);
+
+    fail_unless(out.frames > 10, "only %u frames", out.frames);
+    fail_unless_equals_int(out.other_pool, 0);
+
+    gst_object_unref(out.upstream);
+    gst_object_unref(sink);
+    gst_object_unref(download);
+    gst_object_unref(pipeline);
+  }
+  gst_clear_object(&va);
+}
+GST_END_TEST;
+
 /* The window creates an OpenGL ES context, which a projectM for desktop OpenGL
  * can't share */
 GST_START_TEST(test_egl_window) {
@@ -1414,6 +1760,9 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_orientation);
   tcase_add_loop_test(tc, test_gl_memory, 0, G_N_ELEMENTS(gl_formats));
   tcase_add_test(tc, test_gl_memory_not_shared);
+  tcase_add_loop_test(tc, test_gl_memory_pool_from_downstream, 0, 2);
+  tcase_add_test(tc, test_gl_memory_pool_of_other_size);
+  tcase_add_test(tc, test_gl_memory_pool_without_buffers);
   tcase_add_test(tc, test_late_frames);
   tcase_add_test(tc, test_directory_order);
   tcase_add_test(tc, test_no_soft_cut);
@@ -1449,6 +1798,7 @@ static Suite *render_suite(void) {
 #ifdef __linux__
   tcase_add_test(tc, test_egl);
   tcase_add_test(tc, test_egl_window);
+  tcase_add_test(tc, test_dmabuf_pool);
   tcase_add_test(tc, test_glimagesink_egl);
 #endif
   return s;

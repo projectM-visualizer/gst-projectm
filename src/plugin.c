@@ -385,6 +385,9 @@ static void draw_nv12(GstProjectM *plugin, const GstGLFuncs *gl,
     }
     gl->DrawArrays(GL_TRIANGLES, 0, 3);
   }
+  // A texture that stays attached outlives its buffer
+  gl->FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           0, 0);
 
   gl->UseProgram(program);
   gl->BindVertexArray(vao);
@@ -688,7 +691,11 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
       0);
   glFunctions->BlitFramebuffer(0, 0, width, height, 0, height, width, 0,
                                GL_COLOR_BUFFER_BIT, GL_NEAREST);
-  if (!gl_memory) {
+  if (gl_memory) {
+    // A texture that stays attached outlives its buffer
+    glFunctions->FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                      GL_TEXTURE_2D, 0, 0);
+  } else {
     glFunctions->BindFramebuffer(GL_READ_FRAMEBUFFER, plugin->priv->fbo[1]);
 #ifdef PROJECTM_GLES
     // OpenGL ES can only return the bytes in the opposite order

@@ -404,6 +404,10 @@ gst_gl_base_audio_visualizer_push_gl_frame(GstGLBaseAudioVisualizer *glav,
     return GST_FLOW_ERROR;
   }
   ret = gst_buffer_pool_acquire_buffer(glav->priv->pool, &buffer, NULL);
+  if (ret == GST_FLOW_ERROR)
+    GST_ELEMENT_ERROR(glav, RESOURCE, FAILED,
+                      ("Failed to get a buffer from the pool"),
+                      ("%" GST_PTR_FORMAT, glav->priv->pool));
   if (ret != GST_FLOW_OK)
     return ret;
   GST_BUFFER_PTS(buffer) = pts;
@@ -596,6 +600,11 @@ gst_gl_base_audio_visualizer_render_queued(GstGLBaseAudioVisualizer *glav,
       ret = GST_FLOW_ERROR;
     }
   }
+
+  /* Upstream sends EOS after an error. Rendering the rest then would fail and
+   * post the error again. */
+  if (ret == GST_FLOW_ERROR)
+    gst_gl_base_audio_visualizer_clear_audio(glav);
 
   return ret;
 }
@@ -937,16 +946,41 @@ static gboolean can_share_downstream(GstGLBaseAudioVisualizer *glav,
   return result;
 }
 
+/* gldownload offers pools of DMABufs since GStreamer 1.26. Before that, a pool
+ * from downstream is no better than our own. */
+static gboolean downstream_pools_are_useful(void) {
+  guint major, minor, micro, nano;
+
+  gst_version(&major, &minor, &micro, &nano);
+  return major > 1 || (major == 1 && minor >= 26);
+}
+
+static gboolean configure_pool(GstBufferPool *pool, GstQuery *query,
+                               GstCaps *caps, guint size, guint min, guint max,
+                               gboolean gl_memory) {
+  GstStructure *config = gst_buffer_pool_get_config(pool);
+
+  gst_buffer_pool_config_set_params(config, caps, size, min, max);
+  gst_buffer_pool_config_add_option(config, GST_BUFFER_POOL_OPTION_VIDEO_META);
+  if (gl_memory ||
+      gst_query_find_allocation_meta(query, GST_GL_SYNC_META_API_TYPE, NULL))
+    gst_buffer_pool_config_add_option(config,
+                                      GST_BUFFER_POOL_OPTION_GL_SYNC_META);
+  gst_buffer_pool_config_add_option(
+      config, GST_BUFFER_POOL_OPTION_VIDEO_GL_TEXTURE_UPLOAD_META);
+
+  return gst_buffer_pool_set_config(pool, config);
+}
+
 static gboolean
 gst_gl_base_audio_visualizer_decide_allocation(GstAudioVisualizer *gstav,
                                                GstQuery *query) {
   GstGLBaseAudioVisualizer *glav = GST_GL_BASE_AUDIO_VISUALIZER(gstav);
   GstGLContext *context;
   GstBufferPool *pool = NULL;
-  GstStructure *config;
   GstCaps *caps;
   guint min, max, size;
-  gboolean update_pool, gl_memory;
+  gboolean update_pool, gl_memory, own_pool, configured;
 
   g_rec_mutex_lock(&glav->priv->context_lock);
   if (!gst_gl_base_audio_visualizer_find_gl_context_unlocked(glav)) {
@@ -986,24 +1020,46 @@ gst_gl_base_audio_visualizer_decide_allocation(GstAudioVisualizer *gstav,
     return FALSE;
   }
 
-  /* Our own pool for GL memory, its context is the one we render in */
-  if (gl_memory || !pool || !GST_IS_GL_BUFFER_POOL(pool)) {
-    if (pool)
-      gst_object_unref(pool);
+  /* GL memory needs textures of the context that we render in. A pool from
+   * downstream that has it is kept, gldownload exports its textures as DMABuf.
+   */
+  own_pool = !pool || !GST_IS_GL_BUFFER_POOL(pool);
+  if (!own_pool && gl_memory) {
+    if (!downstream_pools_are_useful()) {
+      own_pool = TRUE;
+    } else if (GST_GL_BUFFER_POOL(pool)->context != context) {
+      GST_INFO_OBJECT(glav,
+                      "not using %" GST_PTR_FORMAT
+                      ", its context %" GST_PTR_FORMAT
+                      " is not %" GST_PTR_FORMAT " that we render in",
+                      pool, GST_GL_BUFFER_POOL(pool)->context, context);
+      own_pool = TRUE;
+    }
+  }
+  if (own_pool) {
+    gst_clear_object(&pool);
     pool = gst_gl_buffer_pool_new(context);
   }
-  config = gst_buffer_pool_get_config(pool);
-
-  gst_buffer_pool_config_set_params(config, caps, size, min, max);
-  gst_buffer_pool_config_add_option(config, GST_BUFFER_POOL_OPTION_VIDEO_META);
-  if (gl_memory ||
-      gst_query_find_allocation_meta(query, GST_GL_SYNC_META_API_TYPE, NULL))
-    gst_buffer_pool_config_add_option(config,
-                                      GST_BUFFER_POOL_OPTION_GL_SYNC_META);
-  gst_buffer_pool_config_add_option(
-      config, GST_BUFFER_POOL_OPTION_VIDEO_GL_TEXTURE_UPLOAD_META);
-
-  gst_buffer_pool_set_config(pool, config);
+  configured = configure_pool(pool, query, caps, size, min, max, gl_memory);
+  if (!configured && gl_memory && !own_pool) {
+    /* It is in use and keeps the caps that it has */
+    GST_INFO_OBJECT(glav,
+                    "not using %" GST_PTR_FORMAT
+                    ", it can't be configured for %" GST_PTR_FORMAT,
+                    pool, caps);
+    gst_object_unref(pool);
+    pool = gst_gl_buffer_pool_new(context);
+    configured = configure_pool(pool, query, caps, size, min, max, gl_memory);
+  }
+  if (!configured && gl_memory) {
+    /* It couldn't be activated for the first frame either */
+    GST_ERROR_OBJECT(glav,
+                     "can't configure %" GST_PTR_FORMAT " for %" GST_PTR_FORMAT,
+                     pool, caps);
+    gst_object_unref(pool);
+    gst_object_unref(context);
+    return FALSE;
+  }
 
   gst_object_replace((GstObject **)&glav->priv->pool,
                      gl_memory ? GST_OBJECT(pool) : NULL);
