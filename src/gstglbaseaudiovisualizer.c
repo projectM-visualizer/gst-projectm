@@ -937,16 +937,32 @@ static gboolean can_share_downstream(GstGLBaseAudioVisualizer *glav,
   return result;
 }
 
+static gboolean configure_pool(GstBufferPool *pool, GstQuery *query,
+                               GstCaps *caps, guint size, guint min, guint max,
+                               gboolean gl_memory) {
+  GstStructure *config = gst_buffer_pool_get_config(pool);
+
+  gst_buffer_pool_config_set_params(config, caps, size, min, max);
+  gst_buffer_pool_config_add_option(config, GST_BUFFER_POOL_OPTION_VIDEO_META);
+  if (gl_memory ||
+      gst_query_find_allocation_meta(query, GST_GL_SYNC_META_API_TYPE, NULL))
+    gst_buffer_pool_config_add_option(config,
+                                      GST_BUFFER_POOL_OPTION_GL_SYNC_META);
+  gst_buffer_pool_config_add_option(
+      config, GST_BUFFER_POOL_OPTION_VIDEO_GL_TEXTURE_UPLOAD_META);
+
+  return gst_buffer_pool_set_config(pool, config);
+}
+
 static gboolean
 gst_gl_base_audio_visualizer_decide_allocation(GstAudioVisualizer *gstav,
                                                GstQuery *query) {
   GstGLBaseAudioVisualizer *glav = GST_GL_BASE_AUDIO_VISUALIZER(gstav);
   GstGLContext *context;
   GstBufferPool *pool = NULL;
-  GstStructure *config;
   GstCaps *caps;
   guint min, max, size;
-  gboolean update_pool, gl_memory;
+  gboolean update_pool, gl_memory, own_pool;
 
   g_rec_mutex_lock(&glav->priv->context_lock);
   if (!gst_gl_base_audio_visualizer_find_gl_context_unlocked(glav)) {
@@ -986,24 +1002,22 @@ gst_gl_base_audio_visualizer_decide_allocation(GstAudioVisualizer *gstav,
     return FALSE;
   }
 
-  /* Our own pool for GL memory, its context is the one we render in */
-  if (gl_memory || !pool || !GST_IS_GL_BUFFER_POOL(pool)) {
-    if (pool)
-      gst_object_unref(pool);
+  /* GL memory needs textures of the context that we render in. A pool from
+   * downstream that has it is kept, gldownload exports its textures as DMABuf.
+   */
+  own_pool = !pool || !GST_IS_GL_BUFFER_POOL(pool) ||
+             (gl_memory && GST_GL_BUFFER_POOL(pool)->context != context);
+  if (own_pool) {
+    gst_clear_object(&pool);
     pool = gst_gl_buffer_pool_new(context);
   }
-  config = gst_buffer_pool_get_config(pool);
-
-  gst_buffer_pool_config_set_params(config, caps, size, min, max);
-  gst_buffer_pool_config_add_option(config, GST_BUFFER_POOL_OPTION_VIDEO_META);
-  if (gl_memory ||
-      gst_query_find_allocation_meta(query, GST_GL_SYNC_META_API_TYPE, NULL))
-    gst_buffer_pool_config_add_option(config,
-                                      GST_BUFFER_POOL_OPTION_GL_SYNC_META);
-  gst_buffer_pool_config_add_option(
-      config, GST_BUFFER_POOL_OPTION_VIDEO_GL_TEXTURE_UPLOAD_META);
-
-  gst_buffer_pool_set_config(pool, config);
+  if (!configure_pool(pool, query, caps, size, min, max, gl_memory) &&
+      gl_memory && !own_pool) {
+    /* It is in use and keeps the caps that it has */
+    gst_object_unref(pool);
+    pool = gst_gl_buffer_pool_new(context);
+    configure_pool(pool, query, caps, size, min, max, gl_memory);
+  }
 
   gst_object_replace((GstObject **)&glav->priv->pool,
                      gl_memory ? GST_OBJECT(pool) : NULL);

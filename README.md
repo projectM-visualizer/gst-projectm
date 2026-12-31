@@ -224,6 +224,19 @@ gst-launch-1.0 -e \
 
 Use NV12 for `nvh264enc`. It encodes RGBA with the wrong colors.
 
+With an AMD or Intel GPU, `gldownload` hands the frames to the VA elements as DMABuf:
+
+```shell
+gst-launch-1.0 -e \
+  filesrc location=input.mp3 ! decodebin ! audioconvert ! audioresample ! \
+    projectm preset=/usr/local/share/projectM/presets preset-duration=6 ! \
+    "video/x-raw(memory:GLMemory),format=RGBA,width=3840,height=2160,framerate=60/1" ! \
+    gldownload ! "video/x-raw(memory:DMABuf)" ! vapostproc ! \
+    vah264enc ! h264parse ! mp4mux ! filesink location=output.mp4
+```
+
+Use RGBA here, `gldownload` can't export NV12 as DMABuf. `vapostproc` converts it for the encoder. This needs EGL, so set `GST_GL_PLATFORM=egl` if GStreamer uses GLX.
+
 Available options:
 
 ```shell
