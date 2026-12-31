@@ -58,15 +58,6 @@ static void forward_log_messages(void) {
   projectm_set_log_level(level, true);
 }
 
-static void log_version(GstProjectM *plugin) {
-  char *version = projectm_get_version_string();
-  char *commit = projectm_get_vcs_version_string();
-
-  GST_INFO_OBJECT(plugin, "Using projectM %s, commit %s", version, commit);
-  projectm_free_string(version);
-  projectm_free_string(commit);
-}
-
 static void log_preset_switch(bool is_hard_cut, unsigned int index,
                               void *user_data) {
   GstProjectM *plugin = user_data;
@@ -81,6 +72,15 @@ static void log_preset_switch(bool is_hard_cut, unsigned int index,
 static double round_duration(double seconds) {
   const guint64 steps = seconds * PROJECTM_TIME_STEPS;
   return MAX(steps, 1) / (double)PROJECTM_TIME_STEPS;
+}
+
+static void log_version(GstProjectM *plugin) {
+  char *version = projectm_get_version_string();
+  char *commit = projectm_get_vcs_version_string();
+
+  GST_INFO_OBJECT(plugin, "Using projectM %s, commit %s", version, commit);
+  projectm_free_string(version);
+  projectm_free_string(commit);
 }
 
 projectm_handle projectm_init(GstProjectM *plugin) {
