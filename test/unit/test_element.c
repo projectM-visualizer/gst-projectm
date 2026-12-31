@@ -138,6 +138,20 @@ GST_START_TEST(test_pad_caps) {
 }
 GST_END_TEST;
 
+GST_START_TEST(test_projectm_version) {
+  GstElementFactory *factory = gst_element_get_factory(element);
+  GstPlugin *plugin =
+      gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory));
+  const gchar *description = gst_element_factory_get_metadata(
+      factory, GST_ELEMENT_METADATA_DESCRIPTION);
+
+  fail_unless_equals_string(gst_plugin_get_description(plugin), description);
+  fail_unless(strstr(description, "projectM " PROJECTM_VERSION ",") != NULL,
+              "%s", description);
+  gst_object_unref(plugin);
+}
+GST_END_TEST;
+
 static Suite *element_suite(void) {
   Suite *s = suite_create("element");
   TCase *tc = tcase_create("general");
@@ -149,6 +163,7 @@ static Suite *element_suite(void) {
   tcase_add_test(tc, test_no_fade_by_default);
   tcase_add_test(tc, test_set_properties);
   tcase_add_test(tc, test_pad_caps);
+  tcase_add_test(tc, test_projectm_version);
   return s;
 }
 

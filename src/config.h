@@ -3,6 +3,8 @@
 
 #include <glib.h>
 
+#include <projectM-4/version.h>
+
 G_BEGIN_DECLS
 
 /**
@@ -14,6 +16,12 @@ G_BEGIN_DECLS
 #define PACKAGE_VERSION "0.0.2"
 #define PACKAGE_LICENSE "LGPL"
 #define PACKAGE_ORIGIN "https://github.com/projectM-visualizer/gst-projectm"
+
+// Names the projectM that the plugin was built with. A shared one can be
+// replaced later, the debug output has the version in use.
+#define PACKAGE_DESCRIPTION                                                    \
+  "projectM audio visualizer (projectM " PROJECTM_VERSION_STRING               \
+  ", commit " PROJECTM_VERSION_VCS ")"
 
 /**
  * @brief ProjectM Settings (defaults)

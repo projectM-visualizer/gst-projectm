@@ -58,6 +58,15 @@ static void forward_log_messages(void) {
   projectm_set_log_level(level, true);
 }
 
+static void log_version(GstProjectM *plugin) {
+  char *version = projectm_get_version_string();
+  char *commit = projectm_get_vcs_version_string();
+
+  GST_INFO_OBJECT(plugin, "Using projectM %s, commit %s", version, commit);
+  projectm_free_string(version);
+  projectm_free_string(commit);
+}
+
 static void log_preset_switch(bool is_hard_cut, unsigned int index,
                               void *user_data) {
   GstProjectM *plugin = user_data;
@@ -95,6 +104,7 @@ projectm_handle projectm_init(GstProjectM *plugin) {
     return NULL;
   } else {
     GST_DEBUG_OBJECT(plugin, "Created projectM instance!");
+    log_version(plugin);
   }
 
   if (plugin->enable_playlist) {
