@@ -646,6 +646,20 @@ GST_START_TEST(test_audio_format_change) {
 }
 GST_END_TEST;
 
+/* Many microphones are mono and use another sample rate */
+GST_START_TEST(test_convert_mono) {
+  GstElement *pipeline = create_pipeline(
+      "audiotestsrc num-buffers=30 ! audio/x-raw,channels=1,rate=48000 ! "
+      "audioconvert ! audioresample ! projectm" SINK "out");
+  Output out;
+
+  connect_output(pipeline, "out", &out);
+  play_until_eos(pipeline);
+  gst_object_unref(pipeline);
+  fail_unless(out.frames > 0, "no frames rendered");
+}
+GST_END_TEST;
+
 GST_START_TEST(test_nan_samples) {
   GstHarness *h = create_bass_harness();
 
@@ -1309,6 +1323,7 @@ static Suite *render_suite(void) {
   tcase_add_loop_test(tc, test_audio_reaches_preset, 0,
                       G_N_ELEMENTS(audio_formats));
   tcase_add_test(tc, test_audio_format_change);
+  tcase_add_test(tc, test_convert_mono);
   tcase_add_test(tc, test_nan_samples);
   tcase_add_test(tc, test_audio_does_not_pile_up);
   tcase_add_test(tc, test_beats_after_restart);
