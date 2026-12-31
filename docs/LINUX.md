@@ -47,6 +47,15 @@ source ~/.zshrc
 .\build.sh --auto # Skips prompts by using default options
 ```
 
+If your projectM was built with `-DENABLE_GLES=ON`, the plugin has to use OpenGL ES as well. Otherwise it fails with "Subclass failed to initialize". The build script has no option for this, so run CMake yourself:
+
+```bash
+cmake -S . -B build -DPROJECTM_GLES=ON -DCMAKE_PREFIX_PATH="$PROJECTM_ROOT"
+cmake --build build
+```
+
+On X11, also set `GST_GL_PLATFORM=egl` when using the plugin. GStreamer uses GLX there by default, and can't create OpenGL ES contexts with it.
+
 ### Installing
 
 #### Automatic

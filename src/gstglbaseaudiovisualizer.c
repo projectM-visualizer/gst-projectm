@@ -38,6 +38,14 @@
 #include <gst/base/gstadapter.h>
 #include <gst/gl/gl.h>
 
+#ifdef PROJECTM_GLES
+#define PROJECTM_GL_NAME "OpenGL ES"
+#define PROJECTM_GL_API "gles2"
+#else
+#define PROJECTM_GL_NAME "desktop OpenGL"
+#define PROJECTM_GL_API "opengl3"
+#endif
+
 /**
  * SECTION:GstGLBaseAudioVisualizer
  * @short_description: #GstAudioVisualizer subclass for injecting OpenGL
@@ -970,8 +978,8 @@ gst_gl_base_audio_visualizer_decide_allocation(GstAudioVisualizer *gstav,
     /* The same texture name would be a different texture there */
     GST_ELEMENT_ERROR(glav, RESOURCE, SETTINGS,
                       ("The OpenGL context downstream can't share textures "
-                       "with projectM, which needs desktop OpenGL. Set "
-                       "GST_GL_API=opengl3 or use system memory."),
+                       "with projectM, which needs " PROJECTM_GL_NAME ". Set "
+                       "GST_GL_API=" PROJECTM_GL_API " or use system memory."),
                       (NULL));
     gst_clear_object(&pool);
     gst_object_unref(context);
