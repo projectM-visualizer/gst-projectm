@@ -12,7 +12,7 @@ The tests load the plugin from the build directory, so it doesn't need to be ins
 
 | Test | File | Covers |
 | --- | --- | --- |
-| `element` | `test/unit/test_element.c` | Properties, defaults, caps and the projectM version. |
+| `element` | `test/unit/test_element.c` | Properties, defaults, caps, the plugin's version and the projectM version. |
 | `render` | `test/unit/test_render.c` | Runs pipelines and checks the rendered frames. Needs OpenGL. |
 
 `render` runs under `xvfb-run` if it is installed, which works on machines without a display or GPU. Skip it with `ctest -LE gl`, or don't build it with `-DTEST_RENDERING=OFF`.

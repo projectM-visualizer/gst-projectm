@@ -4,7 +4,12 @@ include(CheckCXXSymbolExists)
 
 set(OpenGL_GL_PREFERENCE "GLVND")
 
-project(gstprojectm VERSION 0.0.1)
+project(gstprojectm VERSION 0.0.2)
+
+set(GSTPROJECTM_VERSION "" CACHE STRING "Version shown by gst-inspect-1.0, if it isn't the one above, e.g. 1.0.0-beta1")
+if(NOT GSTPROJECTM_VERSION)
+    set(GSTPROJECTM_VERSION "${PROJECT_VERSION}")
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
@@ -60,6 +65,8 @@ if(WIN32)
     find_path(GLEXT_INCLUDE_DIR GL/glext.h REQUIRED)
     target_include_directories(gstprojectm PRIVATE ${GLEXT_INCLUDE_DIR})
 endif()
+
+target_compile_definitions(gstprojectm PRIVATE PACKAGE_VERSION="${GSTPROJECTM_VERSION}")
 
 message(STATUS "GSTREAMER_INCLUDE_DIRS: ${GSTREAMER_INCLUDE_DIRS}")
 message(STATUS "GSTREAMER_LIBRARIES: ${GSTREAMER_LIBRARIES}")
