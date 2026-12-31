@@ -394,6 +394,15 @@ typedef struct {
   guint expected; /* frames per preset */
 } Switches;
 
+/* With OpenGL ES, some of projectM's transitions start with the new preset
+ * instead of the old one. The preset before it is a frame short then, and the
+ * new one a frame long. */
+#ifdef PROJECTM_GLES
+#define EARLY_FRAMES 1
+#else
+#define EARLY_FRAMES 0
+#endif
+
 static void count_switches(GstElement *sink, GstBuffer *buffer, GstPad *pad,
                            gpointer data) {
   Switches *switches = data;
@@ -402,7 +411,8 @@ static void count_switches(GstElement *sink, GstBuffer *buffer, GstPad *pad,
   if (red != switches->red) {
     if (switches->count > 1) /* the first preset starts a little later */
       switches->late +=
-          MAX(switches->frames, switches->expected) - switches->expected;
+          MAX(switches->frames, switches->expected + EARLY_FRAMES) -
+          (switches->expected + EARLY_FRAMES);
     switches->count++;
     switches->frames = 0;
   }
@@ -975,6 +985,12 @@ GST_END_TEST;
 #ifdef __linux__
 #define MESA_EGL "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
 
+#ifdef PROJECTM_GLES
+#define PROJECTM_API GST_GL_API_GLES2
+#else
+#define PROJECTM_API GST_GL_API_OPENGL3
+#endif
+
 /* Not every GStreamer or driver supports desktop OpenGL on EGL */
 static gboolean use_egl(void) {
   GstGLDisplay *display;
@@ -986,27 +1002,29 @@ static gboolean use_egl(void) {
     g_setenv("__EGL_VENDOR_LIBRARY_FILENAMES", MESA_EGL, FALSE);
 
   display = gst_gl_display_new();
-  gst_gl_display_filter_gl_api(display, GST_GL_API_OPENGL3);
+  gst_gl_display_filter_gl_api(display, PROJECTM_API);
   GST_OBJECT_LOCK(display);
   gst_gl_display_create_context(display, NULL, &context, NULL);
   GST_OBJECT_UNLOCK(display);
   gst_object_unref(display);
   if (!context) {
-    g_printerr("Skipped, no EGL with desktop OpenGL\n");
+    g_printerr("Skipped, no EGL with the API projectM needs\n");
     return FALSE;
   }
   gst_object_unref(context);
   return TRUE;
 }
 
-/* EGL prefers OpenGL ES if the element accepts it, which projectM can't use */
+/* EGL prefers OpenGL ES if the element accepts it, which a projectM for desktop
+ * OpenGL can't use */
 GST_START_TEST(test_egl) {
   if (use_egl())
     fail_unless(render("preset=" RED_PRESET).red > 0.5);
 }
 GST_END_TEST;
 
-/* The window creates an OpenGL ES context, which projectM can't share */
+/* The window creates an OpenGL ES context, which a projectM for desktop OpenGL
+ * can't share */
 GST_START_TEST(test_egl_window) {
   GstElement *window = gst_element_factory_make("glimagesink", NULL);
 

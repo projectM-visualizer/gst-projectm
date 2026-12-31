@@ -13,6 +13,9 @@ function(add_plugin_test name)
     target_link_libraries(test_${name} PRIVATE PkgConfig::GST_CHECK $<$<BOOL:${UNIX}>:m>)
     target_compile_definitions(test_${name} PRIVATE
         FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+    if(PROJECTM_GLES)
+        target_compile_definitions(test_${name} PRIVATE PROJECTM_GLES)
+    endif()
     add_dependencies(test_${name} gstprojectm)
 
     set(launcher)
@@ -28,6 +31,11 @@ function(add_plugin_test name)
         ENVIRONMENT "GST_PLUGIN_PATH_1_0=$<TARGET_FILE_DIR:gstprojectm>;GST_REGISTRY_1_0=${CMAKE_CURRENT_BINARY_DIR}/${name}.registry;CK_DEFAULT_TIMEOUT=60")
     if(ARG_GL)
         set_tests_properties(${name} PROPERTIES LABELS gl)
+    endif()
+    # On X11, GStreamer uses GLX by default, where it can't create OpenGL ES
+    # contexts.
+    if(PROJECTM_GLES AND UNIX AND NOT APPLE)
+        set_property(TEST ${name} APPEND PROPERTY ENVIRONMENT "GST_GL_PLATFORM=egl")
     endif()
 endfunction()
 

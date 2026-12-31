@@ -232,15 +232,20 @@ static void delete_fbo(GstProjectM *plugin, const GstGLFuncs *gl) {
   }
 }
 
+#ifdef PROJECTM_GLES
+#define GLSL_HEADER "#version 300 es\nprecision highp float;\n"
+#else
+#define GLSL_HEADER "#version 330 core\n"
+#endif
+
 // Converts what projectM rendered, which is upside down, to NV12
-static const char *nv12_vertex_shader =
-    "#version 330 core\n"
+static const char *nv12_vertex_shader = GLSL_HEADER
     "void main() {\n"
     "  gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0,\n"
     "                     gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0);\n"
     "}\n";
 static const char *nv12_fragment_shader[2] = {
-    "#version 330 core\n"
+    GLSL_HEADER
     "uniform sampler2D image;\n"
     "uniform vec3 weights;\n"
     "uniform vec4 range;\n"
@@ -253,7 +258,7 @@ static const char *nv12_fragment_shader[2] = {
     "}\n",
     // A color sample covers two by two pixels. It either belongs to the middle
     // of them, or in one or both directions to the first one.
-    "#version 330 core\n"
+    GLSL_HEADER
     "uniform sampler2D image;\n"
     "uniform vec3 weights;\n"
     "uniform vec4 range;\n"
@@ -473,7 +478,16 @@ static gboolean gst_projectm_gl_start(GstGLBaseAudioVisualizer *glav) {
     // Create ProjectM instance
     plugin->priv->handle = projectm_init(plugin);
     if (!plugin->priv->handle) {
-      GST_ERROR_OBJECT(plugin, "ProjectM could not be initialized");
+#ifdef PROJECTM_GLES
+      GST_ERROR_OBJECT(plugin,
+                       "ProjectM could not be initialized. This plugin was "
+                       "built for a projectM that uses OpenGL ES.");
+#else
+      GST_ERROR_OBJECT(plugin,
+                       "ProjectM could not be initialized. If it was built "
+                       "with ENABLE_GLES, build this plugin with "
+                       "-DPROJECTM_GLES=ON.");
+#endif
       return FALSE;
     }
     plugin->priv->last_pts = GST_CLOCK_TIME_NONE;
@@ -656,9 +670,18 @@ static gboolean gst_projectm_render(GstGLBaseAudioVisualizer *glav,
                                GL_COLOR_BUFFER_BIT, GL_NEAREST);
   if (!gl_memory) {
     glFunctions->BindFramebuffer(GL_READ_FRAMEBUFFER, plugin->priv->fbo[1]);
+#ifdef PROJECTM_GLES
+    // OpenGL ES can only return the bytes in the opposite order
+    guint32 *pixels = (guint32 *)GST_VIDEO_FRAME_PLANE_DATA(video, 0);
+    glFunctions->ReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
+                            pixels);
+    for (size_t i = 0; i < width * height; i++)
+      pixels[i] = GUINT32_SWAP_LE_BE(pixels[i]);
+#else
     glFunctions->ReadPixels(0, 0, width, height, plugin->priv->gl_format,
                             GL_UNSIGNED_INT_8_8_8_8,
                             (guint8 *)GST_VIDEO_FRAME_PLANE_DATA(video, 0));
+#endif
   }
 
   result = gl_error_handler(glav->context, plugin) && result;
@@ -824,7 +847,11 @@ static void gst_projectm_class_init(GstProjectMClass *klass) {
 
   gobject_class->finalize = gst_projectm_finalize;
 
+#ifdef PROJECTM_GLES
+  scope_class->supported_gl_api = GST_GL_API_GLES2; // includes version 3
+#else
   scope_class->supported_gl_api = GST_GL_API_OPENGL3;
+#endif
   scope_class->gl_start = GST_DEBUG_FUNCPTR(gst_projectm_gl_start);
   scope_class->gl_stop = GST_DEBUG_FUNCPTR(gst_projectm_gl_stop);
   scope_class->gl_render = GST_DEBUG_FUNCPTR(gst_projectm_render);
