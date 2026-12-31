@@ -235,7 +235,7 @@ gst-launch-1.0 -e \
     vah264enc ! h264parse ! mp4mux ! filesink location=output.mp4
 ```
 
-Use RGBA here, `gldownload` can't export NV12 as DMABuf. `vapostproc` converts it for the encoder. This needs EGL, so set `GST_GL_PLATFORM=egl` if GStreamer uses GLX.
+Use RGBA here, `gldownload` can't export NV12 as DMABuf. `vapostproc` converts it for the encoder. This needs GStreamer 1.26 or later, and EGL, so set `GST_GL_PLATFORM=egl` if GStreamer uses GLX.
 
 Available options:
 
