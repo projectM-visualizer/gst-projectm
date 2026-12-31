@@ -455,6 +455,26 @@ static void gst_projectm_gl_stop(GstGLBaseAudioVisualizer *src) {
   }
 }
 
+void gst_projectm_post_preset_switched(GstProjectM *plugin, const gchar *preset,
+                                       guint index, gboolean is_hard_cut) {
+  // File names can be any bytes, but GStreamer drops strings that aren't UTF-8
+  gchar *valid = preset && !g_utf8_validate(preset, -1, NULL)
+                     ? g_utf8_make_valid(preset, -1)
+                     : NULL;
+  // The time of the frame that is being rendered. The first preset is loaded
+  // before there is one.
+  GstStructure *structure =
+      gst_structure_new("projectm-preset-switched", "preset", G_TYPE_STRING,
+                        valid ? valid : preset, "index", G_TYPE_UINT, index,
+                        "hard-cut", G_TYPE_BOOLEAN, is_hard_cut, "timestamp",
+                        GST_TYPE_CLOCK_TIME, plugin->priv->last_pts, NULL);
+
+  gst_element_post_message(
+      GST_ELEMENT(plugin),
+      gst_message_new_element(GST_OBJECT(plugin), structure));
+  g_free(valid);
+}
+
 static gboolean gst_projectm_gl_start(GstGLBaseAudioVisualizer *glav) {
   // Cast the audio visualizer to the ProjectM plugin
   GstProjectM *plugin = GST_PROJECTM(glav);
@@ -471,13 +491,13 @@ static gboolean gst_projectm_gl_start(GstGLBaseAudioVisualizer *glav) {
   // Check if ProjectM instance exists, and create if not
   if (!plugin->priv->handle) {
     // Create ProjectM instance
+    plugin->priv->last_pts = GST_CLOCK_TIME_NONE;
+    plugin->priv->time = 0;
     plugin->priv->handle = projectm_init(plugin);
     if (!plugin->priv->handle) {
       GST_ERROR_OBJECT(plugin, "ProjectM could not be initialized");
       return FALSE;
     }
-    plugin->priv->last_pts = GST_CLOCK_TIME_NONE;
-    plugin->priv->time = 0;
     gl_error_handler(glav->context, plugin);
   }
 
