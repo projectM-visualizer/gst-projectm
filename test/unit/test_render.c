@@ -389,9 +389,10 @@ GST_END_TEST;
 typedef struct {
   gboolean red;
   guint count;
-  guint frames;   /* since the last switch */
-  guint late;     /* for all presets together */
-  guint expected; /* frames per preset */
+  guint frames;          /* since the last switch */
+  guint late;            /* for all presets together */
+  guint expected;        /* frames per preset */
+  GstClockTime last_pts; /* of the first frame after the last switch */
 } Switches;
 
 /* With OpenGL ES, some of projectM's transitions start with the new preset
@@ -415,13 +416,49 @@ static void count_switches(GstElement *sink, GstBuffer *buffer, GstPad *pad,
           (switches->expected + EARLY_FRAMES);
     switches->count++;
     switches->frames = 0;
+    switches->last_pts = GST_BUFFER_PTS(buffer);
   }
   switches->frames++;
   switches->red = red;
 }
 
-/* Alternates between a red and a black preset */
-static Switches switch_presets(guint frames_per_preset, guint audio_buffers) {
+typedef struct {
+  guint count;
+  guint last_index;
+  GstClockTime first_timestamp;
+  GstClockTime last_timestamp;
+  gboolean named; /* all of them had the path of their preset */
+} SwitchMessages;
+
+static GstBusSyncReply on_switch_message(GstBus *bus, GstMessage *msg,
+                                         gpointer data) {
+  SwitchMessages *messages = data;
+  const GstStructure *s = gst_message_get_structure(msg);
+  const gchar *preset;
+  gboolean hard_cut;
+
+  if (GST_MESSAGE_TYPE(msg) != GST_MESSAGE_ELEMENT ||
+      !gst_structure_has_name(s, "projectm-preset-switched"))
+    return GST_BUS_PASS;
+
+  preset = gst_structure_get_string(s, "preset");
+  fail_unless(gst_structure_get_uint(s, "index", &messages->last_index));
+  fail_unless(gst_structure_get_boolean(s, "hard-cut", &hard_cut));
+  fail_unless(
+      gst_structure_get_clock_time(s, "timestamp", &messages->last_timestamp));
+  if (messages->count == 0)
+    messages->first_timestamp = messages->last_timestamp;
+  messages->named =
+      (messages->count == 0 || messages->named) && preset != NULL &&
+      g_str_has_suffix(preset, messages->last_index == 0 ? "a.milk" : "b.milk");
+  messages->count++;
+  return GST_BUS_PASS;
+}
+
+/* Alternates between a red and a black preset. Collects the messages about
+ * that if asked to. */
+static Switches switch_presets(guint frames_per_preset, guint audio_buffers,
+                               SwitchMessages *messages) {
   gchar *dir = g_dir_make_tmp("projectm-XXXXXX", NULL);
   gchar *red_path = g_build_filename(dir, "a.milk", NULL);
   gchar *black_path = g_build_filename(dir, "b.milk", NULL);
@@ -443,6 +480,11 @@ static Switches switch_presets(guint frames_per_preset, guint audio_buffers) {
   GstElement *sink = gst_bin_get_by_name(GST_BIN(pipeline), "out");
 
   g_signal_connect(sink, "handoff", G_CALLBACK(count_switches), &switches);
+  if (messages) {
+    GstBus *bus = gst_element_get_bus(pipeline);
+    gst_bus_set_sync_handler(bus, on_switch_message, messages, NULL);
+    gst_object_unref(bus);
+  }
   play_until_eos(pipeline);
   gst_object_unref(sink);
   gst_object_unref(pipeline);
@@ -462,7 +504,68 @@ static Switches switch_presets(guint frames_per_preset, guint audio_buffers) {
 /* Presets switch without a transition, and keep switching */
 GST_START_TEST(test_no_soft_cut) {
   /* In 4.6 seconds. The first one is from no frame to a red frame. */
-  fail_unless_equals_int(switch_presets(30, 200).count, 5);
+  fail_unless_equals_int(switch_presets(30, 200, NULL).count, 5);
+}
+GST_END_TEST;
+
+/* The application is told about each preset, and when it was switched to */
+GST_START_TEST(test_preset_switched_message) {
+  SwitchMessages messages = {0};
+  Switches switches = switch_presets(30, 100, &messages); /* 2.3 seconds */
+
+  fail_unless_equals_int(switches.count, 3);
+  fail_unless_equals_int(messages.count, 3);
+  fail_unless(messages.named, "a message had the wrong preset");
+  fail_unless_equals_int(messages.last_index, 0);
+  fail_if(GST_CLOCK_TIME_IS_VALID(messages.first_timestamp),
+          "the first preset is loaded before any frame");
+  /* The new preset shows up in the frame after the switch, at the latest */
+  fail_unless(messages.last_timestamp <= switches.last_pts);
+  fail_unless(switches.last_pts - messages.last_timestamp <= GST_SECOND / 30);
+}
+GST_END_TEST;
+
+static GstBusSyncReply keep_preset_name(GstBus *bus, GstMessage *msg,
+                                        gpointer data) {
+  gchar **name = data;
+
+  if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ELEMENT &&
+      gst_message_has_name(msg, "projectm-preset-switched") && !*name)
+    *name = g_strdup(
+        gst_structure_get_string(gst_message_get_structure(msg), "preset"));
+  return GST_BUS_PASS;
+}
+
+/* File names don't have to be UTF-8, but GStreamer drops strings that aren't */
+GST_START_TEST(test_preset_switched_message_not_utf8) {
+  gchar *dir = g_dir_make_tmp("projectm-XXXXXX", NULL);
+  gchar *path = g_build_filename(dir, "not\377utf8.milk", NULL);
+  gchar *preset, *description, *name = NULL;
+
+  g_file_get_contents(RED_PRESET, &preset, NULL, NULL);
+  if (g_file_set_contents(path, preset, -1, NULL)) {
+    description = g_strdup_printf(SOURCE "projectm preset=%s" SINK "out", dir);
+    GstElement *pipeline = create_pipeline(description);
+    GstBus *bus = gst_element_get_bus(pipeline);
+
+    gst_bus_set_sync_handler(bus, keep_preset_name, &name, NULL);
+    gst_object_unref(bus);
+    play_until_eos(pipeline);
+    gst_object_unref(pipeline);
+    g_free(description);
+
+    fail_unless(name != NULL, "the message had no preset");
+    fail_unless(g_utf8_validate(name, -1, NULL));
+    fail_unless(g_str_has_suffix(name, "utf8.milk"), "%s", name);
+    g_remove(path);
+  } else {
+    g_printerr("Skipped, file names have to be UTF-8 here\n");
+  }
+  g_rmdir(dir);
+  g_free(name);
+  g_free(preset);
+  g_free(path);
+  g_free(dir);
 }
 GST_END_TEST;
 
@@ -472,7 +575,7 @@ static const guint preset_frames[] = {30, 51}; /* 1.7 seconds is no multiple of
                                                   projectM's time steps */
 
 GST_START_TEST(test_preset_duration) {
-  Switches switches = switch_presets(preset_frames[__i__], 850);
+  Switches switches = switch_presets(preset_frames[__i__], 850, NULL);
 
   fail_unless(switches.count > 9, "only %u switches in 19 seconds",
               switches.count);
@@ -1314,6 +1417,8 @@ static Suite *render_suite(void) {
   tcase_add_test(tc, test_late_frames);
   tcase_add_test(tc, test_directory_order);
   tcase_add_test(tc, test_no_soft_cut);
+  tcase_add_test(tc, test_preset_switched_message);
+  tcase_add_test(tc, test_preset_switched_message_not_utf8);
   tcase_add_loop_test(tc, test_preset_duration, 0, G_N_ELEMENTS(preset_frames));
   tcase_add_test(tc, test_directory_without_playlist);
   tcase_add_test(tc, test_missing_preset);

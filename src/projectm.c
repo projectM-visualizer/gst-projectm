@@ -59,13 +59,14 @@ static void forward_log_messages(void) {
   projectm_set_log_level(level, true);
 }
 
-static void log_preset_switch(bool is_hard_cut, unsigned int index,
-                              void *user_data) {
+static void on_preset_switch(bool is_hard_cut, unsigned int index,
+                             void *user_data) {
   GstProjectM *plugin = user_data;
   char *name = projectm_playlist_item(plugin->playlist, index);
 
   GST_INFO_OBJECT(plugin, "Switched to preset %u: %s", index,
                   GST_STR_NULL(name));
+  gst_projectm_post_preset_switched(plugin, name, index, is_hard_cut);
   projectm_playlist_free_string(name);
 }
 
@@ -125,7 +126,7 @@ projectm_handle projectm_init(GstProjectM *plugin) {
     plugin->playlist = playlist;
     projectm_playlist_set_shuffle(playlist, plugin->shuffle_presets);
     projectm_playlist_set_preset_switched_event_callback(
-        playlist, log_preset_switch, plugin);
+        playlist, on_preset_switch, plugin);
   } else {
     GST_DEBUG_OBJECT(plugin, "Playlist disabled");
   }

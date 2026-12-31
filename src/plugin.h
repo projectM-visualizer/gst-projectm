@@ -42,6 +42,13 @@ struct _GstProjectMClass {
   GstAudioVisualizerClass parent_class;
 };
 
+/**
+ * @brief Tell the application that the playlist switched to another preset.
+ * Only for the GL thread.
+ */
+void gst_projectm_post_preset_switched(GstProjectM *plugin, const gchar *preset,
+                                       guint index, gboolean is_hard_cut);
+
 static void gst_projectm_set_property(GObject *object, guint prop_id,
                                       const GValue *value, GParamSpec *pspec);
 

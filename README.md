@@ -230,6 +230,27 @@ Available options:
 gst-inspect projectm
 ```
 
+### Knowing which preset is playing
+
+Each time the playlist switches to another preset, the element posts an element message named `projectm-preset-switched` on the bus:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `preset` | string | Path of the preset file. Bytes that aren't UTF-8 are replaced, so use `index` to tell such presets apart. |
+| `index` | uint | Its position in the playlist |
+| `hard-cut` | boolean | `TRUE` if it replaced the last preset at once, without a transition |
+| `timestamp` | uint64 | Timestamp of the frame that was rendered when the switch happened. The new preset is visible from the next frame on, blended in over `soft-cut-duration`. `GST_CLOCK_TIME_NONE` for the preset that is loaded at startup. |
+
+```c
+if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ELEMENT &&
+    gst_message_has_name(msg, "projectm-preset-switched")) {
+  const GstStructure *s = gst_message_get_structure(msg);
+  g_print("Now playing %s\n", gst_structure_get_string(s, "preset"));
+}
+```
+
+`gst-launch-1.0 -m` prints these messages. There are none with `enable-playlist=false`.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- CONTRIBUTING -->
