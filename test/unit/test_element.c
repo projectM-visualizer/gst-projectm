@@ -152,6 +152,16 @@ GST_START_TEST(test_projectm_version) {
 }
 GST_END_TEST;
 
+GST_START_TEST(test_plugin_version) {
+  GstElementFactory *factory = gst_element_get_factory(element);
+  GstPlugin *plugin =
+      gst_plugin_feature_get_plugin(GST_PLUGIN_FEATURE(factory));
+
+  fail_unless_equals_string(gst_plugin_get_version(plugin), PLUGIN_VERSION);
+  gst_object_unref(plugin);
+}
+GST_END_TEST;
+
 static Suite *element_suite(void) {
   Suite *s = suite_create("element");
   TCase *tc = tcase_create("general");
@@ -164,6 +174,7 @@ static Suite *element_suite(void) {
   tcase_add_test(tc, test_set_properties);
   tcase_add_test(tc, test_pad_caps);
   tcase_add_test(tc, test_projectm_version);
+  tcase_add_test(tc, test_plugin_version);
   return s;
 }
 

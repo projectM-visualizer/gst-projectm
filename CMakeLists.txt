@@ -4,7 +4,12 @@ include(CheckCXXSymbolExists)
 
 set(OpenGL_GL_PREFERENCE "GLVND")
 
-project(gstprojectm VERSION 0.0.1)
+project(gstprojectm VERSION 0.0.2)
+
+set(GSTPROJECTM_VERSION "" CACHE STRING "Version shown by gst-inspect-1.0, if it isn't the one above, e.g. 1.0.0-beta1")
+if(NOT GSTPROJECTM_VERSION)
+    set(GSTPROJECTM_VERSION "${PROJECT_VERSION}")
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
@@ -61,6 +66,8 @@ if(WIN32)
     target_include_directories(gstprojectm PRIVATE ${GLEXT_INCLUDE_DIR})
 endif()
 
+target_compile_definitions(gstprojectm PRIVATE PACKAGE_VERSION="${GSTPROJECTM_VERSION}")
+
 message(STATUS "GSTREAMER_INCLUDE_DIRS: ${GSTREAMER_INCLUDE_DIRS}")
 message(STATUS "GSTREAMER_LIBRARIES: ${GSTREAMER_LIBRARIES}")
 message(STATUS "GSTREAMER_BASE_INCLUDE_DIRS: ${GSTREAMER_BASE_INCLUDE_DIRS}")
@@ -100,6 +107,24 @@ target_link_libraries(gstprojectm
         ${GLIB2_GOBJECT_LIBRARIES}
 )
 
+# Keep a static projectM to ourselves. The application may use another one.
+if(UNIX AND NOT APPLE)
+    target_link_options(gstprojectm PRIVATE LINKER:--exclude-libs,ALL)
+endif()
+
+include(GNUInstallDirs)
+if(WIN32)
+    install(FILES $<TARGET_FILE:gstprojectm> DESTINATION "${CMAKE_INSTALL_LIBDIR}/gstreamer-1.0")
+else()
+    # The GStreamer the plugin gets copied to, or else the one from Homebrew, on
+    # Apple and on Intel processors
+    if(APPLE)
+        set_target_properties(gstprojectm PROPERTIES
+            INSTALL_RPATH "@loader_path/..;/opt/homebrew/lib;/usr/local/lib")
+    endif()
+    install(TARGETS gstprojectm DESTINATION "${CMAKE_INSTALL_LIBDIR}/gstreamer-1.0")
+endif()
+include(Packaging)
 
 option(BUILD_TESTING "Build the tests (needs gstreamer-check)" OFF)
 if(BUILD_TESTING)

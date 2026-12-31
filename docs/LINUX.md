@@ -1,3 +1,38 @@
+## Installing a package
+
+The [releases](https://github.com/projectM-visualizer/gst-projectm/releases) have packages for Ubuntu and Fedora. They include projectM.
+
+```bash
+sudo apt install ./gstreamer1.0-projectm-static-gl_*.deb # Ubuntu
+sudo dnf install ./gstreamer1-projectm-static-gl-*.rpm # Fedora
+
+gst-inspect-1.0 projectm
+```
+
+### AppImage and Flatpak
+
+These run on other distributions as well, and don't need GStreamer to be installed. They don't add the plugin to an installed GStreamer either, but take the arguments of `gst-launch-1.0`:
+
+```bash
+chmod +x gst-projectm-*.AppImage
+./gst-projectm-*.AppImage audiotestsrc ! audioconvert ! projectm ! videoconvert ! autovideosink
+
+flatpak install --user ./gst-projectm-*.flatpak
+flatpak run org.projectmvisualizer.GstLaunch audiotestsrc ! audioconvert ! projectm ! videoconvert ! autovideosink
+```
+
+Without arguments they show what the default audio input hears. Presets are not included. The Flatpak can only access files in your home directory.
+
+They have no H.264 encoder that works on every computer, because x264 is under the GPL. This saves a video as WebM instead:
+
+```bash
+./gst-projectm-*.AppImage -e webmmux name=mux ! filesink location=video.webm \
+  filesrc location=music.mp3 ! decodebin ! tee name=audio \
+  audio. ! queue ! audioconvert ! audioresample ! projectm preset=/path/to/presets ! \
+    video/x-raw,width=1280,height=720,framerate=30/1 ! videoconvert ! vp8enc deadline=1 target-bitrate=8000000 ! mux. \
+  audio. ! queue max-size-time=0 max-size-bytes=0 max-size-buffers=0 ! audioconvert ! audioresample ! opusenc ! mux.
+```
+
 ## Building on Linux
 
 ### Prerequisites

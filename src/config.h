@@ -13,7 +13,6 @@ G_BEGIN_DECLS
 
 #define PACKAGE "GstProjectM"
 #define PACKAGE_NAME "GstProjectM"
-#define PACKAGE_VERSION "0.0.2"
 #define PACKAGE_LICENSE "LGPL"
 #define PACKAGE_ORIGIN "https://github.com/projectM-visualizer/gst-projectm"
 
@@ -22,6 +21,8 @@ G_BEGIN_DECLS
 #define PACKAGE_DESCRIPTION                                                    \
   "projectM audio visualizer (projectM " PROJECTM_VERSION_STRING               \
   ", commit " PROJECTM_VERSION_VCS ")"
+
+// PACKAGE_VERSION comes from CMake
 
 /**
  * @brief ProjectM Settings (defaults)
